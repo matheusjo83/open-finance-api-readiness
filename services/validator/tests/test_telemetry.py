@@ -39,6 +39,8 @@ KNOWN_SCHEMA_ERRORS = {
     ("ClientReportRequest", "additionalInfo.rejectedBy", "ASPSP"),
     ("ClientReportRequest", "additionalInfo.rejectedBy", "TPP"),
     ("ServerReportRequest", "additionalInfo.dropReason", "NONE"),
+    # The file's single value 'NO_CREDENTIAL, NONE': the refused creations of the consent rules.
+    ("ServerReportRequest", "additionalInfo.dropReason", "NO_CREDENTIAL"),
 }
 SCHEMA_OF = {"CLIENT": "ClientReportRequest", "SERVER": "ServerReportRequest"}
 
@@ -132,7 +134,8 @@ def test_additional_info(validate):
     assert fields("GET", "accounts/{accountId}/balances", False) == {frozenset({"consentId"})}
     for r in result.server_reports:
         create = r["report"]["httpMethod"] == "POST" and r["report"]["endpoint"].endswith("/consents")
-        assert r["report"]["additionalInfo"] == ({"dropReason": "NONE"} if create else {})
+        drop = "NONE" if r["report"]["statusCode"] == 201 else "NO_CREDENTIAL"
+        assert r["report"]["additionalInfo"] == ({"dropReason": drop} if create else {})
     # No token, account or customer identifier goes out.
     text = json.dumps([r["report"] for r in result.client_reports + result.server_reports])
     assert "Bearer" not in text and "validator-client-credentials" not in text

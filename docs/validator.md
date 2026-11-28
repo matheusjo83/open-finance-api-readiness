@@ -30,7 +30,20 @@ A fixed sequence over `GET /mock/seed`, the same for every run:
   history read with each client token (a draw each), the consent read again, and two renewals
   that must be refused (422): the revoked seeded consent, and this consent to an earlier date;
 - for the first customer: an unknown account (404), and a consent lifecycle: create, authorise,
-  read, use, revoke (204), read again.
+  read, use, revoke (204), read again;
+- the consent rules (decision 53), last, so the requests before keep their draws: the catalogue
+  of creation requests (`CREATION_CASES` in `walk.py`: four valid ones, among them credit cards
+  the transmitter does not offer, a grouped product and a business consent, and one per refusal
+  of the groups: an incomplete group, an incomplete grouped product, PF and PJ together, PJ
+  without `businessEntity`, PF with it, cards alone). The consents created are left awaiting;
+- per company: its authorised consent read, then used by its first representative on the list
+  and on every account's detail and balances (403 for the accounts pending a second approval),
+  and renewed by its second representative with the `businessEntity` (201 with a single
+  approval, 422 `DEPENDE_MULTIPLA_ALCADA` with multiple approvers); for a company with multiple
+  approvers, a new business consent created, approved by the first representative, read, used,
+  approved by the second representative, and used again (every account served; its list asks
+  for `page-size=50`, a listing of its own: the business rules take a listing as the pages of
+  one walk, consent, path and page size, so the same consent's two lists would be one).
 
 A consent is always read before it is used, so the business rules know its state
 ([business-rules.md](business-rules.md)). It is read twice, the second time with a renewed
@@ -42,8 +55,8 @@ asks for the next page number anyway, a careful client's probe. A dropped next l
 shows up as a later page with items.
 
 It covers the 11 implemented operations. Every call carries a fresh `x-fapi-interaction-id`. That
-id joins the result with the proxy's label. With 5 customers it makes about 330 calls and 35
-logins; with 50, about 2,200 calls.
+id joins the result with the proxy's label. With 5 customers and 3 companies it makes 400 calls
+and 42 logins.
 
 ### Tokens and the way in (FAPI-BR, decision 50)
 
@@ -60,8 +73,9 @@ the defect proxy (`https://gateway.security.svc:8443`), with its certificate
   both id_tokens decrypted (RSA-OAEP, A256GCM) and checked (PS256 by the issuer, audience,
   nonce, acr loa2). Keycloak approves the consent at the transmitter as it issues the token. The
   seeded consents, already approved or ended, get their token the same way;
-- each seeded customer is a user of the realm (`customer-<cpf>`), created from `GET /mock/seed`
-  with Keycloak's admin API before the walk;
+- each seeded customer and each representative of a seeded company is a user of the realm
+  (`customer-<cpf>`), created from `GET /mock/seed` with Keycloak's admin API before the walk. A
+  second representative's login for an approved business consent is its second approval;
 - tokens are kept per consent and refreshed 30 seconds before they expire.
 
 The receiver is the organisation of the walk's certificate, the same in every run, so

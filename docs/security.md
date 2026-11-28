@@ -334,6 +334,13 @@ then the baseline with the plan and the probes, the same gate.
 
 ## Findings
 
+- **Keycloak 26's declarative user profile drops the attributes it does not declare**: the
+  users' `cpf`, given at import and by the walk's admin API, was never kept, so the consent
+  mapper sent the transmitter no CPF, and its check that the customer who logged in is the
+  consent's never ran in the real flows (since stage 2b; the stand-in path sends none either).
+  Found with the business consents (item 20, stage 2), whose second approval needs the second
+  representative's CPF. The realm declares `cpf` now (admin only;
+  `infra/security/keycloak-user-profile.json`, Keycloak's default profile plus the attribute).
 - **An expired token cannot be told from outside when the resource server introspects**: with
   the transmitter's `exp` check off, Keycloak's introspection (`active: false`) refuses it all the
   same. The `exp` check is the one that holds without a round trip to the authorisation server

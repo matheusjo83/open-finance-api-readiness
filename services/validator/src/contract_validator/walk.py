@@ -9,7 +9,15 @@ again (a request of its own, so a draw of its own); then a consent is created, a
 renewed twice (POST /extends, with the consent's authorization_code token), its renewal
 history read with each client token, the consent read again, and two renewals that must be
 refused (422): of the revoked seeded consent, and to an earlier date. For the first customer, an unknown account
-and a consent lifecycle (create, authorise, read, use, revoke, read again). A consent is always
+and a consent lifecycle (create, authorise, read, use, revoke, read again).
+
+Then the consent rules (decision 53), last so the requests before keep their draws: the
+catalogue of creation requests (CREATION_CASES: valid ones, one with a product not offered, one
+with a grouped product, and one per refusal of the groups); and per company its authorised
+consent read, used by its first representative on the list and every account (detail and
+balances: those pending approvals are refused), renewed by its second representative (refused
+with multiple approvers); and, for a company with multiple approvers, a new business consent
+approved by the first representative, used, approved by the second one and used again. A consent is always
 read before it is used, so the business rules know its state, and read twice: the second read
 carries a renewed client-credentials token, so it is a request of its own (a draw of its own)
 and the state is still known when one of the two fails the contract layer. Every Open Finance
@@ -44,8 +52,43 @@ PERMISSIONS = ["ACCOUNTS_READ", "ACCOUNTS_BALANCES_READ", "ACCOUNTS_TRANSACTIONS
 EXTENSION_HEADERS = {"x-fapi-customer-ip-address": "203.0.113.7", "x-customer-user-agent": "contract-validator/1.0"}
 # The renewals, in days from today: two later dates, then an earlier one (refused).
 RENEWAL_DAYS, EARLIER_DAYS = (180, 300), 100
+# A company's seeded consent runs for 355 days: its renewal asks for a later date within a year.
+BUSINESS_RENEWAL_DAYS = 360
+# The list after the second approval: a listing of its own (it has more accounts than the first).
+SECOND_LISTING_PAGE_SIZE = 50
 # The specs' default and largest page-size.
 DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE = 25, 1000
+
+# The creation requests of the consent rules: (name, permissions, by a company's representative
+# with its businessEntity). What each should get is for the business rules to judge, not the walk.
+BALANCES = ["ACCOUNTS_READ", "ACCOUNTS_BALANCES_READ", "RESOURCES_READ"]
+CARDS = ["CREDIT_CARDS_ACCOUNTS_READ", "CREDIT_CARDS_ACCOUNTS_LIMITS_READ", "RESOURCES_READ"]
+CREDIT = ["LOANS_READ", "LOANS_WARRANTIES_READ", "LOANS_SCHEDULED_INSTALMENTS_READ", "LOANS_PAYMENTS_READ",
+          "FINANCINGS_READ", "FINANCINGS_WARRANTIES_READ", "FINANCINGS_SCHEDULED_INSTALMENTS_READ",
+          "FINANCINGS_PAYMENTS_READ", "UNARRANGED_ACCOUNTS_OVERDRAFT_READ", "UNARRANGED_ACCOUNTS_OVERDRAFT_WARRANTIES_READ",
+          "UNARRANGED_ACCOUNTS_OVERDRAFT_SCHEDULED_INSTALMENTS_READ", "UNARRANGED_ACCOUNTS_OVERDRAFT_PAYMENTS_READ",
+          "INVOICE_FINANCINGS_READ", "INVOICE_FINANCINGS_WARRANTIES_READ",
+          "INVOICE_FINANCINGS_SCHEDULED_INSTALMENTS_READ", "INVOICE_FINANCINGS_PAYMENTS_READ", "RESOURCES_READ"]
+PF_REGISTRATION = ["CUSTOMERS_PERSONAL_IDENTIFICATIONS_READ", "RESOURCES_READ"]
+PJ_REGISTRATION = ["CUSTOMERS_BUSINESS_IDENTIFICATIONS_READ", "RESOURCES_READ"]
+
+
+def _union(*groups: list[str]) -> list[str]:
+    return list(dict.fromkeys(p for g in groups for p in g))
+
+
+CREATION_CASES = [
+    ("balances", BALANCES, False),
+    ("cards-not-offered", _union(BALANCES, CARDS), False),
+    ("grouped-product", _union(BALANCES, CREDIT), False),
+    ("business", _union(PJ_REGISTRATION, BALANCES), True),
+    ("incomplete-group", ["ACCOUNTS_READ", "RESOURCES_READ"], False),
+    ("incomplete-grouped-product", CREDIT[:-2] + ["RESOURCES_READ"], False),
+    ("pf-and-pj", _union(PF_REGISTRATION, PJ_REGISTRATION), False),
+    ("pj-without-entity", PJ_REGISTRATION, False),
+    ("pf-with-entity", PF_REGISTRATION, True),
+    ("cards-only", CARDS, False),
+]
 
 
 class HttpClient(Protocol):
@@ -164,6 +207,59 @@ class Walker:
         yield self.call("GET", f"{ACCOUNTS}/accounts/unknown-account", self.auth.consent_token(authorised, first["cpf"]))[0]
         yield from self.lifecycle(first["cpf"])
 
+        companies = seed.get("companies") or []
+        yield from self.creation_cases(first["cpf"], companies[0] if companies else None)
+        for company in companies:
+            yield from self.business(company)
+
+    def create_body(self, cpf: str, permissions: list[str], cnpj: str | None = None, days: int = 90) -> dict:
+        data: dict = {"loggedUser": {"document": {"identification": cpf, "rel": "CPF"}}, "permissions": permissions,
+                      "expirationDateTime": self.expiration(days)}
+        if cnpj is not None:
+            data["businessEntity"] = {"document": {"identification": cnpj, "rel": "CNPJ"}}
+        return {"data": data}
+
+    def creation_cases(self, cpf: str, company: dict | None) -> Iterator[Exchange]:
+        """Each creation request of the catalogue; a business one by the company's first
+        representative (skipped without a company). The consents created are left awaiting."""
+        for _, permissions, business in CREATION_CASES:
+            if business and company is None:
+                continue
+            user, cnpj = (company["representatives"][0], company["cnpj"]) if business else (cpf, None)
+            yield self.call("POST", f"{CONSENTS}/consents", self.auth.client_token(), self.create_body(user, permissions, cnpj))[0]
+
+    def use_business(self, consent: str, cpf: str, company: dict, page_size: int | None = None) -> Iterator[Exchange]:
+        """The list and every account's detail and balances. `page_size`: another listing of the
+        same consent (the business rules key a listing on walk, consent, path and page size)."""
+        token = self.auth.consent_token(consent, cpf)
+        yield from self.pages(f"{ACCOUNTS}/accounts" + (f"?page-size={page_size}" if page_size else ""), token)
+        for account in company["accounts"]:
+            base = f"{ACCOUNTS}/accounts/{account['accountId']}"
+            for suffix in ("", "/balances"):
+                yield self.call("GET", base + suffix, token)[0]
+
+    def business(self, company: dict) -> Iterator[Exchange]:
+        first, second = company["representatives"][:2]
+        authorised = next(c for c in company["consents"] if c.endswith("-authorised"))
+        yield from self.read_consent(authorised)
+        yield from self.use_business(authorised, first, company)
+        yield self.renew(authorised, second, BUSINESS_RENEWAL_DAYS, company["cnpj"])
+        if company["approvers"] < 2:
+            return
+        created, document = self.call("POST", f"{CONSENTS}/consents", self.auth.client_token(),
+                                      self.create_body(first, PERMISSIONS, company["cnpj"]))
+        yield created
+        data = (document or {}).get("data") if isinstance(document, dict) else None
+        consent = data.get("consentId") if created.status == 201 and isinstance(data, dict) else None
+        if not consent:
+            return
+        self.auth.authorise(consent, first)
+        yield from self.read_consent(consent)
+        yield from self.use_business(consent, first, company)
+        # The second representative's approval: the pending accounts are shared from now on.
+        self.auth.authorise(consent, second)
+        yield from self.use_business(consent, second, company, page_size=SECOND_LISTING_PAGE_SIZE)
+
     def read_consent(self, consent: str) -> Iterator[Exchange]:
         """Reads the consent twice, the second time with a renewed client credentials token: a
         request of its own, so a draw of its own (decision 33; the proxy counts the repeat)."""
@@ -188,9 +284,11 @@ class Walker:
     def expiration(self, days: int) -> str:
         return (self.today() + timedelta(days=days)).isoformat() + "T23:59:59Z"
 
-    def renew(self, consent: str, cpf: str, days: int) -> Exchange:
+    def renew(self, consent: str, cpf: str, days: int, cnpj: str | None = None) -> Exchange:
         body = {"data": {"loggedUser": {"document": {"identification": cpf, "rel": "CPF"}},
                          "expirationDateTime": self.expiration(days)}}
+        if cnpj is not None:
+            body["data"]["businessEntity"] = {"document": {"identification": cnpj, "rel": "CNPJ"}}
         return self.call("POST", f"{CONSENTS}/consents/{consent}/extends", self.auth.consent_token(consent, cpf), body,
                          EXTENSION_HEADERS)[0]
 

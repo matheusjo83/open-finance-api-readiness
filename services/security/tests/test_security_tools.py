@@ -510,3 +510,16 @@ def test_an_interrupted_module_is_noise_not_a_detection():
     s = results.summary(rs)
     assert s["unexpected"] == ["a", "b"] and s["noise"] == ["a"]
     assert s["unexpected_conditions"] == ["ValidateIdTokenEncrypted"]
+
+
+def test_the_user_profile_keeps_the_cpf(built):
+    """Keycloak's declarative user profile drops undeclared attributes: without `cpf` declared
+    the consent mapper sent the transmitter none, and its check of the customer never ran."""
+    import json as _json
+
+    rendered = realm_of(built)
+    (provider,) = rendered["components"]["org.keycloak.userprofile.UserProfileProvider"]
+    config = _json.loads(provider["config"]["kc.user.profile.config"][0])
+    names = [a["name"] for a in config["attributes"]]
+    assert names[:4] == ["username", "email", "firstName", "lastName"] and "cpf" in names
+    assert all(u["attributes"]["cpf"] for u in rendered["users"])

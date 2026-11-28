@@ -85,7 +85,15 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
             return None
         return tokens.get(consent) if is_jwt(ex.token) else consent
 
-    context = Context(substitute_token=substitute_token, extensions=extensions)
+    async def consent(consent_id: str) -> dict | None:
+        """The consent's read at the transmitter (the stand-in path takes any bearer)."""
+        response = await client.get(f"/open-banking/consents/v3/consents/{consent_id}",
+                                    headers={"authorization": "Bearer proxy", "x-fapi-interaction-id": str(uuid.uuid4())})
+        body = parse(response)
+        data = body.get("data") if response.status_code == 200 and isinstance(body, dict) else None
+        return data if isinstance(data, dict) else None
+
+    context = Context(substitute_token=substitute_token, extensions=extensions, consent=consent)
 
     async def forward(request: Request, body: bytes, authorization: str | None = None) -> httpx2.Response:
         headers = [(k, v) for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP]
@@ -107,6 +115,12 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         except ValueError:
             return None
 
+    def request_json(body: bytes) -> Any:
+        try:
+            return json.loads(body) if body else None
+        except ValueError:
+            return None
+
     async def proxy(request: Request) -> Response:
         body = await request.body()
         upstream_response = await forward(request, body)
@@ -124,6 +138,7 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
             request_headers={k.lower(): v for k, v in request.headers.items()},
             status=upstream_response.status_code, headers=response_headers(upstream_response),
             body=parse(upstream_response), upstream_status=upstream_response.status_code, replaced=replaced,
+            request_body=request_json(body),
         )
         origin = origin_of(request.headers)
         if is_jwt(ex.token) and ex.consent and 200 <= ex.upstream_status < 300:

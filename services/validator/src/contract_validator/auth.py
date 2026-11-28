@@ -14,8 +14,8 @@ over mTLS with the walk's certificate (the receiver is its organisation):
   (PS256 by the issuer, audience, nonce, acr loa2). Keycloak approves the consent at the
   transmitter as it issues the token (infra/security/authorise-consent.js);
 - tokens kept per consent until 30 s before they expire, then refreshed.
-Each seeded customer is a user of the realm, created from GET /mock/seed with Keycloak's admin
-API before the walk.
+Each seeded customer, and each representative of a seeded company, is a user of the realm,
+created from GET /mock/seed with Keycloak's admin API before the walk.
 """
 
 from __future__ import annotations
@@ -79,7 +79,9 @@ class StandIn:
         return consent
 
     def authorise(self, consent: str, cpf: str) -> None:
-        self.client.request("POST", f"/mock/consents/{consent}/authorise", headers={})
+        """The customer's approval (a business consent's: the representative's)."""
+        self.client.request("POST", f"/mock/consents/{consent}/authorise", headers={"content-type": "application/json"},
+                            content=json.dumps({"cpf": cpf}).encode())
 
 
 def consent_of(token: str | None) -> str | None:
@@ -236,15 +238,16 @@ class Keycloak:
         return f"customer-{cpf}"
 
     def prepare(self, seed: dict) -> None:
-        """Each seeded customer as a user of the realm, with its CPF (Keycloak's admin API;
-        existing users are left as they are)."""
+        """Each seeded customer and company representative as a user of the realm, with its
+        CPF (Keycloak's admin API; existing users are left as they are)."""
         base = self.issuer.split("/realms/")[0]
         admin = self.http().post(f"{base}/realms/master/protocol/openid-connect/token", data={
             "grant_type": "password", "client_id": "admin-cli", "username": "admin",
             "password": self.secret("keycloak-admin-password")}).raise_for_status().json()["access_token"]
         realm = self.issuer.split("/realms/")[1]
-        for customer in seed["customers"]:
-            cpf = customer["cpf"]
+        people = [c["cpf"] for c in seed["customers"]]
+        people += [r for company in seed.get("companies") or [] for r in company["representatives"]]
+        for cpf in people:
             response = self.http().post(f"{base}/admin/realms/{realm}/users", headers={"authorization": f"Bearer {admin}"}, json={
                 "username": self.username(cpf), "enabled": True, "email": f"{cpf}@example.com", "emailVerified": True,
                 "firstName": "Customer", "lastName": cpf, "attributes": {"cpf": [cpf]},
