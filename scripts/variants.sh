@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# The security layer's variants (make variants, decision 51): for each one, Keycloak and the
-# transmitter with that defect (make security-deploy VARIANT=<id>), one run of the suite's
-# plan, its CONFORMANCE line kept; then the clean baseline again, even on failure, and the
-# matrix of what detected each variant. The id `baseline` is a clean run among them (the suite's
-# noise: anything unexpected there is not the variants').
-# Usage: variants.sh "<id> <id> ..." <name>
+# The security layer's variants (make variants, make security-gaps; decisions 51 and 52): for
+# each one, Keycloak and the transmitter with that defect, one run of the suite's plan and of our
+# probes, their CONFORMANCE and PROBES lines kept; then the detection report, gated
+# (security_tools report). The id `baseline` is a clean run among them. An id ending in `:probes`
+# runs the probes alone (the suite's gaps in CI: seconds, not the plan's minutes). Unless the
+# last id is `baseline`, the clean baseline is deployed again at the end, even on failure.
+# Usage: variants.sh "<id>[:probes] ..." <name>
 set -euo pipefail
 
 ids=$1 name=$2
@@ -13,29 +14,43 @@ mkdir -p "$out"
 log="$out/$name.log"
 : > "$log"
 : > "$out/$name.modules.log"
+last=${ids##* }
 restore() {
-  make --no-print-directory security-deploy VARIANT= >/dev/null
+  [ "$last" = baseline ] || make --no-print-directory security-deploy VARIANT= >/dev/null
 }
 trap restore EXIT
 
-for id in $ids; do
-  echo "=== $id"
+for entry in $ids; do
+  id=${entry%:probes}
+  echo "=== $entry"
   start=$(date +%s)
   variant=$id
   [ "$id" = baseline ] && variant=
-  make --no-print-directory security-deploy VARIANT="$variant" >/dev/null
-  # A variant's run exits 0 whatever it found; only a plan that did not run fails it.
-  make --no-print-directory conformance >/dev/null 2>&1 || true
-  kubectl -n security logs job/conformance-run | grep -E '^(MODULE|CONFORMANCE) ' | sed "s/^/$id /" >> "$out/$name.modules.log"
-  line=$(kubectl -n security logs job/conformance-run | grep '^CONFORMANCE ' || true)
+  if [ "$entry" = "$id" ]; then
+    make --no-print-directory security-deploy VARIANT="$variant" >/dev/null
+    # A variant's run exits 0 whatever it found; only a plan that did not run fails it.
+    make --no-print-directory conformance >/dev/null 2>&1 || true
+    kubectl -n security logs job/conformance-run | grep -E '^(MODULE|CONFORMANCE) ' | sed "s/^/$id /" >> "$out/$name.modules.log"
+    line=$(kubectl -n security logs job/conformance-run | grep '^CONFORMANCE ' || true)
+    if [ -z "$line" ]; then
+      echo "no CONFORMANCE line for $id" >&2
+      exit 1
+    fi
+    echo "$line" >> "$log"
+    echo "$line" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read().split(" ",1)[1]); print(" suite:", len(set(r["unexpected"]) - set(r.get("noise", []))), "modules", r.get("unexpected_conditions"))'
+  else
+    make --no-print-directory auth-deploy VARIANT="$variant" >/dev/null
+  fi
+  # A probe without a result fails the Job; the report says which.
+  make --no-print-directory probes >/dev/null 2>&1 || true
+  line=$(kubectl -n security logs job/probes-run | grep '^PROBES ' || true)
   if [ -z "$line" ]; then
-    echo "no CONFORMANCE line for $id" >&2
+    echo "no PROBES line for $id" >&2
     exit 1
   fi
   echo "$line" >> "$log"
-  echo "$line" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read().split(" ",1)[1]); print(" detected:", r["detected"], len(r["unexpected"]), r.get("unexpected_conditions"))'
+  echo "$line" | python3 -c 'import json,sys; r=json.loads(sys.stdin.read().split(" ",1)[1]); print(" probes:", " ".join(p["probe"] + "=" + p["outcome"] for p in r["probes"]))'
   echo " $(( $(date +%s) - start )) s"
 done
 
-(cd services/security && uv run --locked python -m security_tools matrix "$OLDPWD/$log") > "$out/$name.md"
-cat "$out/$name.md"
+(cd services/security && uv run --locked python -m security_tools report "$OLDPWD/$log" "$OLDPWD/$out/$name.md" --name "$name")

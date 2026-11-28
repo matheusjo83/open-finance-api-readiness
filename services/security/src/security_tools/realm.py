@@ -33,6 +33,10 @@ RESOURCE_SERVER_CLIENT = "ofar-transmitter"
 # FAPIBrazilValidateExpiresIn fails below 300.
 ACCESS_TOKEN_SECONDS = 360
 PAR_REQUEST_URI_SECONDS = 120
+# The probes' client (probes.py): its tokens expire in seconds, so the probe of an expired token
+# need not wait the realm's 360. A fixture of the detectors, not a receiver.
+PROBE_CLIENT = "ofar-probe"
+PROBE_TOKEN_SECONDS = 10
 # Test users of the browser automation: the first approves, the second rejects (suite module
 # fapi1-advanced-final-user-rejects-authentication). Synthetic, like everything else.
 USERS = {"customer1": "customer1-password", "customer2": "customer2-password"}
@@ -112,6 +116,12 @@ def client(entry: dict, suite_base: str) -> dict:
     }
 
 
+def probe_lifespan(c: dict) -> dict:
+    if c["clientId"] == PROBE_CLIENT:
+        c["attributes"]["access.token.lifespan"] = str(PROBE_TOKEN_SECONDS)
+    return c
+
+
 def resource_server(entry: dict) -> dict:
     """The transmitter's client: it only introspects tokens (private_key_jwt over mTLS, as the
     realm's client policy wants of every client); no flow of its own."""
@@ -174,7 +184,7 @@ def build(manifest: dict, suite_base: str, cpf: str, default_scopes: Path = DEFA
         "clientScopes": scopes,
         "defaultDefaultClientScopes": defaults["defaultDefaultClientScopes"],
         "defaultOptionalClientScopes": defaults["defaultOptionalClientScopes"],
-        "clients": [*(client(entry, suite_base) for entry in manifest["clients"].values()),
+        "clients": [*(probe_lifespan(client(entry, suite_base)) for entry in manifest["clients"].values()),
                     resource_server(manifest["resource_server"])],
         "users": [{"username": u, "enabled": True, "email": f"{u}@example.com", "emailVerified": True,
                    "firstName": u, "lastName": "OFAR", "attributes": {"cpf": [cpf]},
