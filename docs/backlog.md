@@ -65,6 +65,8 @@ in the walk).
   - [x] Stage 3: 11 variants, one per run, each breaking one requirement of v2.2.0: 7 of the realm (PAR or PKCE optional, an RS256 id_token, 1800-second tokens, refresh rotation, an unencrypted id_token, a 60-second request_uri in place of a reusable one, which Keycloak cannot do) and 4 of the transmitter (unbound, expired, another client's consent, no introspection), labelled; `make variants` measures what the suite detects: 7 of 11, two clean baselines, interrupted modules counted apart as noise (decision 51).
   - [x] Stage 4: four probes of our own, one per gap of the suite (a request by value without PAR, the PAR `expires_in`, an expired token, another client's consent), each with a control; the detection report per run, gated (every baseline clean, every variant detected but a masked one); `expired-token` masked by introspection. Reference campaign: 13 runs, 10 of 10 observable variants detected, the suite 7 and the probes 3, both baselines clean. CI runs the gaps with the probes and the baseline with both (decision 52).
 
+Item 19 was released as [v2.0.0](https://github.com/matheusjo83/open-finance-api-readiness/releases/tag/v2.0.0), with the security reference campaign of 2026-11-28.
+
 ## Later
 
 Each one is a release of its own, designed before it is built. Suggested order after item 19: the rest of the consent state machine, then Pix and several institutions.
