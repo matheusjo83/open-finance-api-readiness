@@ -228,15 +228,23 @@ class Walker:
             user, cnpj = (company["representatives"][0], company["cnpj"]) if business else (cpf, None)
             yield self.call("POST", f"{CONSENTS}/consents", self.auth.client_token(), self.create_body(user, permissions, cnpj))[0]
 
-    def use_business(self, consent: str, cpf: str, company: dict, page_size: int | None = None) -> Iterator[Exchange]:
-        """The list and every account's detail and balances. `page_size`: another listing of the
-        same consent (the business rules key a listing on walk, consent, path and page size)."""
+    def use_business(self, consent: str, cpf: str, company: dict, page_size: int | None = None,
+                     history: bool = True) -> Iterator[Exchange]:
+        """The list and every account's detail and balances, and with `history` its transactions
+        in one page. `page_size`: another listing of the same consent (the business rules key a
+        listing on walk, consent, path and page size, so a consent reads each history once)."""
         token = self.auth.consent_token(consent, cpf)
         yield from self.pages(f"{ACCOUNTS}/accounts" + (f"?page-size={page_size}" if page_size else ""), token)
+        today = self.today()
+        window = urlencode({"fromBookingDate": (today - timedelta(days=365)).isoformat(), "toBookingDate": today.isoformat(),
+                            "page-size": str(MAX_PAGE_SIZE)})
         for account in company["accounts"]:
             base = f"{ACCOUNTS}/accounts/{account['accountId']}"
             for suffix in ("", "/balances"):
                 yield self.call("GET", base + suffix, token)[0]
+            # The whole history in one page, so the balance rule can reconcile the balance.
+            if history:
+                yield from self.pages(f"{base}/transactions?{window}", token)
 
     def business(self, company: dict) -> Iterator[Exchange]:
         first, second = company["representatives"][:2]
@@ -255,7 +263,7 @@ class Walker:
             return
         self.auth.authorise(consent, first)
         yield from self.read_consent(consent)
-        yield from self.use_business(consent, first, company)
+        yield from self.use_business(consent, first, company, history=False)
         # The second representative's approval: the pending accounts are shared from now on.
         self.auth.authorise(consent, second)
         yield from self.use_business(consent, second, company, page_size=SECOND_LISTING_PAGE_SIZE)

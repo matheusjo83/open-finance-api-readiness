@@ -37,11 +37,13 @@ A fixed sequence over `GET /mock/seed`, the same for every run:
   of the groups: an incomplete group, an incomplete grouped product, PF and PJ together, PJ
   without `businessEntity`, PF with it, cards alone). The consents created are left awaiting;
 - per company: its authorised consent read, then used by its first representative on the list
-  and on every account's detail and balances (403 for the accounts pending a second approval),
+  and on every account's detail, balances and history in one page (403 for the accounts pending a second
+  approval),
   and renewed by its second representative with the `businessEntity` (201 with a single
   approval, 422 `DEPENDE_MULTIPLA_ALCADA` with multiple approvers); for a company with multiple
   approvers, a new business consent created, approved by the first representative, read, used,
-  approved by the second representative, and used again (every account served; its list asks
+  approved by the second representative, and used again (every account served, and only now its
+  history: a consent reads each history once; its list asks
   for `page-size=50`, a listing of its own: the business rules take a listing as the pages of
   one walk, consent, path and page size, so the same consent's two lists would be one).
 
@@ -55,7 +57,7 @@ asks for the next page number anyway, a careful client's probe. A dropped next l
 shows up as a later page with items.
 
 It covers the 11 implemented operations. Every call carries a fresh `x-fapi-interaction-id`. That
-id joins the result with the proxy's label. With 5 customers and 3 companies it makes 400 calls
+id joins the result with the proxy's label. With 5 customers and 3 companies it makes 413 calls
 and 42 logins.
 
 ### Tokens and the way in (FAPI-BR, decision 50)

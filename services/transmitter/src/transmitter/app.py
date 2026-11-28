@@ -147,7 +147,10 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
     def error(request: Request, status: int, code: str, title: str, detail: str,
               more: list[tuple[str, str, str]] | None = None) -> JSONResponse:
         meta: dict = {"requestDateTime": fmt(clock())}
-        if api_of(request.url.path) == "accounts":
+        # Accounts' errors carry the totals, but those of the transactions endpoints, whose
+        # schema (ResponseErrorMetaSingle) has only requestDateTime.
+        path = request.url.path
+        if api_of(path) == "accounts" and not path.endswith(("/transactions", "/transactions-current")):
             meta = {"totalRecords": 1, "totalPages": 1, **meta}
         errors = [{"code": c, "title": t, "detail": d} for c, t, d in [(code, title, detail), *(more or [])]]
         body = {"errors": errors, "meta": meta}
