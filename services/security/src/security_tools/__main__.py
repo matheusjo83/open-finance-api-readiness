@@ -5,7 +5,12 @@ python -m security_tools render <dir> --variant <id>: the same with one defect (
 python -m security_tools run <plan> <config> <export-dir>: the conformance suite's
 run-test-plan.py over one plan, timed, labelled with $VARIANT (in the image,
 infra/k8s/conformance-run.yaml).
-python -m security_tools variants | matrix <log>: the variants' ids; what detected each one."""
+python -m security_tools variants | gaps: the variants' ids; those of the suite's gaps, each with
+`:probes` (our probes alone, probes.py).
+python -m security_tools report <log> <out.md> [--name <name>]: the detection report of the runs
+in <log> (report.py); exits 1 when its gate fails.
+python -m security_tools probes: our own detectors (probes.py) against the deployed servers,
+labelled with $VARIANT (infra/k8s/probes-run.yaml)."""
 
 import argparse
 import json
@@ -16,7 +21,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import evidence, pki, providers, realm, results, suite, variants
+from . import evidence, pki, probes, providers, realm, report, results, suite, variants
 
 ISSUER = f"https://keycloak.{pki.NAMESPACE}.svc/realms/{realm.REALM}"
 SUITE_BASE = f"https://conformance.{pki.NAMESPACE}.svc"
@@ -97,24 +102,6 @@ def run(plan: str, config: Path, export: Path, variant: str | None = None) -> in
     return 0 if records and not summary["unexpected"] else 1
 
 
-def matrix(lines: list[str]) -> str:
-    """The CONFORMANCE lines of make variants as a Markdown table: what detected each variant."""
-    rows = ["| Variant | Layer | Requirement | Detected | Modules | Conditions that failed (not in the baseline) |",
-            "|---|---|---|---|---|---|"]
-    for line in lines:
-        record = json.loads(line.split("CONFORMANCE ", 1)[1])
-        conditions = ", ".join(f"`{c}`" for c in record.get("unexpected_conditions", [])) or "none"
-        found = len(set(record["unexpected"]) - set(record.get("noise", [])))
-        interrupted = f" (+{len(record['noise'])} interrupted)" if record.get("noise") else ""
-        if not record.get("variant"):
-            # A clean run among the variants: anything unexpected there is not the variants'.
-            rows.append(f"| baseline | | | {'**not clean**' if found else 'clean'} | {found}{interrupted} | {conditions} |")
-            continue
-        rows.append(f"| `{record['variant']}` | {record['layer']} | {record['requirement']} | "
-                    f"{'yes' if record['detected'] else '**no**'} | {found}{interrupted} | {conditions} |")
-    return "\n".join(rows) + "\n"
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(prog="security_tools")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -122,7 +109,12 @@ def main() -> None:
     render_parser.add_argument("out", type=Path)
     render_parser.add_argument("--variant", choices=sorted(variants.VARIANTS), default=None)
     sub.add_parser("variants")
-    sub.add_parser("matrix").add_argument("log", type=Path)
+    sub.add_parser("probes")
+    sub.add_parser("gaps")
+    report_parser = sub.add_parser("report")
+    report_parser.add_argument("log", type=Path)
+    report_parser.add_argument("out", type=Path)
+    report_parser.add_argument("--name", default=None)
     run_parser = sub.add_parser("run")
     run_parser.add_argument("plan")
     run_parser.add_argument("config", type=Path)
@@ -132,8 +124,18 @@ def main() -> None:
         render(args.out, args.variant)
     elif args.command == "variants":
         print(" ".join(variants.VARIANTS))
-    elif args.command == "matrix":
-        print(matrix([l for l in args.log.read_text().splitlines() if l.startswith("CONFORMANCE ")]), end="")
+    elif args.command == "report":
+        runs = report.parse(args.log.read_text().splitlines())
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        args.out.write_text(report.markdown(runs, args.name or args.log.stem))
+        print(args.out.read_text(), end="")
+        judged = report.judge(runs)
+        print("SECURITY-REPORT " + json.dumps(judged))
+        sys.exit(0 if judged["gate"] else 1)
+    elif args.command == "gaps":
+        print(" ".join(f"{p.gap}:probes" for p in probes.PROBES.values()))
+    elif args.command == "probes":
+        sys.exit(probes.main(os.environ.get("VARIANT") or None))
     elif args.command == "run":
         sys.exit(run(args.plan, args.config, args.export, os.environ.get("VARIANT") or None))
 

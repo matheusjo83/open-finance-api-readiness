@@ -72,7 +72,7 @@ HELM_INSTALL := helm upgrade --install --wait --timeout 5m
 
 .PHONY: tools specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
-  security-test security-image security-render auth-deploy security-deploy conformance variants security-reports \
+  security-test security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
   validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign reports \
   up smoke diagnose down
 
@@ -245,6 +245,9 @@ auth-deploy: cluster security-render transmitter-deploy
 	$(call security_object,secret generic keycloak-providers --from-file=ofar-scripts.jar=$(SECURITY_DIR)/ofar-scripts.jar)
 	$(call security_object,secret generic keycloak-admin --from-file=password=$(SECURITY_DIR)/keycloak-admin-password)
 	$(call security_object,configmap gateway-nginx --from-file=nginx.conf=infra/security/gateway.conf)
+	$(call security_object,secret generic probe-security --from-file=ca.pem=$(SECURITY_DIR)/pki/ca.pem \
+	  --from-file=probe.pem=$(SECURITY_DIR)/pki/probe.pem --from-file=probe.key=$(SECURITY_DIR)/pki/probe.key \
+	  --from-file=probe.jwks.json=$(SECURITY_DIR)/pki/probe.jwks.json)
 	kubectl -n ofb create secret generic transmitter-security --dry-run=client -o yaml \
 	  --from-file=ca.pem=$(SECURITY_DIR)/pki/ca.pem --from-file=transmitter.pem=$(SECURITY_DIR)/pki/transmitter.pem \
 	  --from-file=transmitter.key=$(SECURITY_DIR)/pki/transmitter.key \
@@ -279,13 +282,26 @@ conformance: security-image
 	  -e "s|\"DEPLOYED_VARIANT\"|\"$$(cat $(SECURITY_DIR)/variant)\"|" infra/k8s/conformance-run.yaml | kubectl apply -f -
 	scripts/wait-job.sh security conformance-run 7200
 
-# Every variant of the security layer, one plan run each, then the clean baseline again: the
-# runs' CONFORMANCE lines and the matrix of what detected each variant in reports/variants/
-# (VARIANTS: a subset, space-separated).
+# Our own detectors against what make auth-deploy deployed (infra/k8s/probes-run.yaml).
+probes: security-image
+	kubectl -n security delete job probes-run --ignore-not-found --wait
+	sed -e "s|\"DEPLOYED_VARIANT\"|\"$$(cat $(SECURITY_DIR)/variant)\"|" infra/k8s/probes-run.yaml | kubectl apply -f -
+	scripts/wait-job.sh security probes-run 600
+
+# Every variant of the security layer, one plan run and one probes run each, then the clean
+# baseline again: the runs' lines and the detection report, gated, in reports/variants/
+# (VARIANTS: a subset, space-separated; `baseline` and `<id>:probes` allowed). About an hour.
 VARIANTS ?=
 variants:
 	scripts/variants.sh "$(or $(VARIANTS),$$(cd services/security && uv run --locked python -m security_tools variants))" \
 	  "$(or $(REPORT_NAME),variants-$$(date -u +%Y%m%d))"
+
+# CI's security check: the suite's gaps with our probes alone (a minute each), then the clean
+# baseline with the whole plan and the probes; the detection report, gated
+# (reports/variants/security-ci.md).
+security-gaps: security-deploy
+	scripts/variants.sh "$$(cd services/security && uv run --locked python -m security_tools gaps) baseline" \
+	  "$(or $(REPORT_NAME),security-ci)"
 
 # Calls the transmitter through its Service from inside the cluster.
 transmitter-smoke:
@@ -467,10 +483,12 @@ reports:
 	-kubectl -n security logs job/conformance-run > reports/logs/conformance.log
 	find reports -type f | LC_ALL=C sort
 
-# The conformance run's log alone (CI's security job, whose cluster has no lakehouse).
+# The conformance and probes runs' logs alone (CI's security job, whose cluster has no lakehouse).
+# Keeps reports/variants (make security-gaps writes the report there).
 security-reports:
-	rm -rf reports && mkdir -p reports/logs
-	kubectl -n security logs job/conformance-run > reports/logs/conformance.log
+	rm -rf reports/logs && mkdir -p reports/logs
+	-kubectl -n security logs job/conformance-run > reports/logs/conformance.log
+	-kubectl -n security logs job/probes-run > reports/logs/probes.log
 	find reports -type f | LC_ALL=C sort
 
 diagnose:

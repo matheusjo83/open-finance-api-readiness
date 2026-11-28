@@ -223,20 +223,25 @@ for the verdicts and the detection report.
 
 ## Security (FAPI-BR)
 
-In progress (backlog item 19, stage 1 of 4). The transmitter's authorisation server is Keycloak
-26.8.2 with a realm set for FAPI-BR v2.2.0 (FAPI 1 Advanced: private_key_jwt, PAR, PKCE, PS256,
-encrypted id_token, certificate-bound tokens, `consent:<id>`), behind a PKI of our own; the
-OpenID Foundation's conformance suite (release-v5.3.5) runs its Brazil plan against it headless,
-in the `security` namespace. The clean baseline: 54 of 67 modules passed, 8 known outcomes (5 of
-Keycloak itself), 4 for review with evidence, none unexpected, in about 2.6 minutes.
+Backlog item 19. The transmitter's authorisation server is Keycloak 26.8.2 with a realm set for
+FAPI-BR v2.2.0 (FAPI 1 Advanced: private_key_jwt, PAR, PKCE, PS256, encrypted id_token,
+certificate-bound tokens, `consent:<id>`), behind a PKI of our own; the transmitter is its
+resource server behind an mTLS gateway, and the contract validator's walk uses the real flows.
+The OpenID Foundation's conformance suite (release-v5.3.5) runs its Brazil plan headless: on the
+clean baseline 56 of 67 modules pass, 6 known outcomes (all of Keycloak itself), 4 for review
+with evidence, none unexpected. Eleven variants each break one requirement; the suite detects 7,
+four probes of our own the 3 it cannot see, and one (`expired-token`) is masked by token
+introspection. The detection report is gated in CI.
 
 ```bash
-make security-test                 # the PKI, the realm and the plan configuration
-make security-deploy conformance   # Keycloak and the suite, then the plan, gated
+make security-test       # the PKI, the realm, the plan configuration, the probes and the report
+make security-deploy     # Keycloak, the gateway and the suite
+make security-gaps       # CI's check: the suite's gaps with the probes, the baseline with both, gated
+make variants            # the reference campaign: every variant with the plan and the probes
 ```
 
-See [docs/security.md](docs/security.md) for the realm against FAPI-BR v2.2.0, the run and the
-known outcomes.
+See [docs/security.md](docs/security.md) for the realm against FAPI-BR v2.2.0, the probes, the
+variants and the detection report.
 
 ## Business rules job
 

@@ -10,14 +10,16 @@ make security-test      # the PKI, the realm and the plan configuration (no clus
 make auth-deploy        # Keycloak, the gateway, the transmitter's and the walk's credentials
 make security-deploy    # the above and the conformance suite
 make conformance        # one run of the suite's Brazil plan against Keycloak and the transmitter
+make probes             # our own detectors, for what the plan does not exercise
+make security-gaps      # CI's check: the suite's gaps with the probes, the baseline with both, gated
 ```
 
-Stages 1 to 3 of 4: Keycloak and the conformance suite in the cluster, the suite run headless
-against a clean Keycloak and the transmitter as resource server, behind an mTLS gateway (2a),
+The four stages: Keycloak and the conformance suite in the cluster, the suite run headless
+against a clean Keycloak (1); the transmitter as resource server, behind an mTLS gateway (2a);
 the contract validator's walk with the real flows through the gateway and the defect proxy (2b,
-[validator.md](validator.md#tokens-and-the-way-in-fapi-br-decision-50)), and the
-[variants](#variants-stage-3): one defect per run and what the suite detects of them (3). The
-detection report comes in stage 4.
+[validator.md](validator.md#tokens-and-the-way-in-fapi-br-decision-50)); the
+[variants](#variants-stage-3): one defect per run and what the suite detects of them (3); and
+[our probes and the detection report](#probes-and-the-detection-report-stage-4), gated (4).
 
 ## Components
 
@@ -32,13 +34,14 @@ platform job, for the walk), the suite in `infra/k8s/security.yaml`.
 | `gateway` | The transmitter's mTLS gateway: TLS as v2.2.0 6.4, the client certificate verified against our CA and forwarded (`infra/security/gateway.conf`); only `/open-banking/`. Two doors: port 443 to the transmitter (the suite), port 8443 through the defect proxy (the walk) | the suite's nginx image |
 | `transmitter` (namespace `ofb`) | The resource server ([below](#the-transmitter-as-resource-server)); its credentials for Keycloak in the Secret `transmitter-security` | `ofar/transmitter:local` |
 | Job `conformance-run` | The suite's own `scripts/run-test-plan.py`, headless, then every module's outcome from the suite's API | `ofar/security-tools:local`; the three scripts by commit `246b2c1` and SHA-256 |
+| Job `probes-run` | [Our probes](#probes-and-the-detection-report-stage-4), as the client `ofar-probe` (Secret `probe-security`) | `ofar/security-tools:local` |
 
 `services/security` (`security_tools`) makes what the pods read, into `.cache/security`, and
 `make security-deploy` puts it in Secrets; no key is committed:
 
 - **PKI** (`pki.py`): a CA of our own; TLS certificates for the three Services
   (`<name>.security.svc`); the transmitter's mTLS certificate and signing key for its calls to
-  Keycloak; three clients (the suite's two and the walk's `walker`), each with an mTLS
+  Keycloak; four clients (the suite's two, the walk's `walker` and our probes' `probe`), each with an mTLS
   certificate whose subject carries the
   organisation id (OU) and the software statement id (UID), as the Brazilian certificate
   standard does, and a signing (PS256) and an encryption (RSA-OAEP) key. The ids are stable
@@ -185,11 +188,13 @@ browser overrides that left the suite waiting for a visit; those modules use `ma
 
 ### In CI
 
-`make security-deploy conformance` runs the whole plan in a job of its own (`security`), in its
-own kind cluster and in parallel with the platform job, since it needs none of the lakehouse
-(about 2.6 minutes of suite time plus the images and Keycloak's start), gated as above; its log
-is in the `security-reports` artifact (`logs/conformance.log`). `make security-test` runs in the
-checks job.
+The security job runs in its own kind cluster, in parallel with the platform job, since it
+needs none of the lakehouse: `make security-deploy`, then `make security-gaps`, which deploys
+the variants of the suite's four gaps one by one with our probes alone (about a minute each),
+then the clean baseline with the whole plan (about 3 minutes of suite time) and the probes, and
+gates the [detection report](#the-detection-report). The report and the runs' lines are in the
+`security-reports` artifact (`variants/security-ci.{md,log}`), with the last runs' logs
+(`logs/conformance.log`, `logs/probes.log`). `make security-test` runs in the checks job.
 
 ## Variants (stage 3)
 
@@ -205,7 +210,7 @@ realm) or at the resource server (a check the transmitter skips, `TRANSMITTER_DE
 The unit is the run, labelled with its variant; the suite **detects** a variant when at least
 one module does other than the clean baseline (an `unexpected` outcome, against `suite.KNOWN`).
 Which modules do is measured, not assumed: `make variants` runs the whole plan once per variant
-and writes the runs' `CONFORMANCE` lines and the matrix below into `reports/variants/`. A
+and writes the runs' lines and the [detection report](#the-detection-report) into `reports/variants/`. A
 variant's run exits 0 whatever it found; the baseline stays gated.
 
 Keycloak has no setting that makes a `request_uri` reusable (stage 1 listed it as a variant); a
@@ -251,10 +256,89 @@ Its four gaps, each a requirement of v2.2.0 that nothing in the plan exercises:
 Detection here means a module whose outcome is not the baseline's. A module the suite only
 interrupted (its own name as the failed condition: the run's timing) is **noise**, counted apart:
 in a first pass of the same runs, before noise was told apart, one such module made `foreign-consent`
-and `request-uri-60s` look detected. Stage 4 turns this into the detection report, with
-detectors of our own for the gaps.
+and `request-uri-60s` look detected.
+
+## Probes and the detection report (stage 4)
+
+```bash
+make auth-deploy VARIANT=par-optional   # Keycloak and the transmitter with one defect (no suite)
+make probes                             # our probes against them, labelled with the variant
+make variants                           # every variant: the plan and the probes, the report gated
+```
+
+### Our probes
+
+`services/security/src/security_tools/probes.py` makes the requests the plan never makes, one
+probe per gap, as the realm's client `ofar-probe` (its own certificate and keys, like the
+others; its tokens live 10 seconds, so the expired-token probe need not wait the realm's 360).
+Where a refusal alone would prove nothing (a 401 for any reason), the probe first makes the
+same call the way it must succeed; a probe whose control fails has no result (`error`), which
+fails the gate, rather than counting as a detection.
+
+| Probe | Requirement | What it does | Passes when |
+|---|---|---|---|
+| `par-required` | 5.1 item 3 | An authorisation request by value: a request object with everything the realm asks (PKCE S256, nonce, acr, nbf, exp, PS256) but no PAR | the server refuses it: an error page or an error redirect, not its login page |
+| `request-uri-lifespan` | 5.1 item 16 | A PAR request | `expires_in` is at least 120 |
+| `expired-token-refused` | RFC 6750 3.1 | Creates a consent, reads it with a valid token (control: 200), waits past the token's `exp`, reads it again | the second read is a 401 |
+| `own-consents-only` | 7 | Creates a consent and reads it (control: 200), then reads one of the walk's client | that read is a 403 or a 404 |
+
+### The detection report
+
+`security_tools/report.py`, over the runs' lines (`CONFORMANCE`, the suite's, and `PROBES`):
+the unit is the run, labelled with its variant (decision 51). The suite detects a variant when a
+module is `unexpected` and not noise; the probes, when one of them fails. A baseline run is
+clean when no module is unexpected (noise included) and every probe passes. Plain Python, not a
+SparkApplication: a few hundred rows, in a cluster with no lakehouse (decision 52).
+
+The gate: at least one baseline, every one clean; every probe with a result; every variant
+detected, except a masked one, which no detector may detect either.
+
+**Masked: `expired-token`.** The transmitter skips its `exp` check, but it still asks Keycloak
+whether the token is active, and Keycloak answers `active: false` for an expired token: the
+token is refused all the same. No request from outside can tell this variant from the baseline,
+ours included (the probe passes on it); the variant says what the second check covers, and the
+report expects it masked. Should a detector ever see it, the masking is gone, and the gate fails
+so that the report is read again. Its defect is visible with `no-introspection` too, but that
+is two defects in one run.
+
+### The reference campaign
+
+2026-11-28, kind on a laptop, `make variants` with the clean baseline first and last: 13 runs, the
+whole plan and the probes each (3.5 to 4.5 minutes a run, 51 in all), report
+`reports/variants/variants-20261128c.md`. Gate **ok**: both baselines clean (the plan's 67 modules
+as `suite.KNOWN` says, every probe passed), every probe with a result.
+
+| Variant | Layer | Requirement | Suite | Our probes | Verdict |
+|---|---|---|---|---|---|
+| `par-optional` | authorisation-server | 5.1 item 3: PAR is required | no | **`par-required`** | detected |
+| `pkce-optional` | authorisation-server | 5.1 item 18: PKCE with S256 | yes, 2 modules: `EnsureInvalidRequestError` | no | detected |
+| `id-token-rs256` | authorisation-server | 6.2: PS256 for every JWS | yes, 27 modules: `FAPIBrazilValidateIdTokenSigningAlg`, `FAPIValidateIdTokenSigningAlg` | no | detected |
+| `long-access-token` | authorisation-server | 5.1 item 11: access tokens of 300 to 900 seconds | yes, 16 modules: `FAPIBrazilValidateExpiresIn` | no | detected |
+| `refresh-rotation` | authorisation-server | 5.1 item 13: refresh tokens are not rotated | yes, 1 module: `ValidateRefreshTokenNotRotated` | no | detected |
+| `id-token-unencrypted` | authorisation-server | 5.1.1 and 6.3: the id_token encrypted (RSA-OAEP, A256GCM) | yes, 27 modules: `ValidateIdTokenEncrypted` | no | detected |
+| `request-uri-60s` | authorisation-server | 5.1 item 16: a request_uri lives at least 120 seconds | no | **`request-uri-lifespan`** | detected |
+| `unbound-token` | resource-server | FAPI 1 Advanced 6.2.1-1 (via v2.2.0 5.1): tokens bound to the client's certificate | yes, 2 modules: `EnsureHttpStatusCodeIs4xx` | no | detected |
+| `expired-token` | resource-server | RFC 6750 3.1 (via v2.2.0 5.1 item 11): an expired token is refused | no | no | masked, as expected |
+| `foreign-consent` | resource-server | 7: the token's consent:<id> of the client's own consent | no | **`own-consents-only`** | detected |
+| `no-introspection` | resource-server | FAPI 1 Advanced via RFC 6749 4.1.2: a revoked token is refused | yes, 1 module: `EnsureHttpStatusCodeIs4xx` | no | detected |
+
+**Every observable variant is detected: 10 of 10**, the suite 7 and our probes the other 3, with
+no overlap: each probe failed on its own gap and on nothing else, baselines included. The
+eleventh, `expired-token`, is masked, as expected. The id_token of `id-token-rs256` no longer
+trips `FAPIBrazilValidateExpiresIn` too, now that tokens live 360 seconds.
+
+In CI (`make security-gaps`, about 8 minutes on a laptop): the four gaps with the probes alone,
+then the baseline with the plan and the probes, the same gate.
 
 ## Findings
+
+- **An expired token cannot be told from outside when the resource server introspects**: with
+  the transmitter's `exp` check off, Keycloak's introspection (`active: false`) refuses it all the
+  same. The `exp` check is the one that holds without a round trip to the authorisation server
+  (and, with a cache of introspection answers, the one that would hold at all).
+- **Keycloak answers `expires_in` as `exp` minus the current second**: a 300-second token reads
+  299 when a second turns in between, which the suite's `FAPIBrazilValidateExpiresIn` refuses; it
+  failed the baseline on CI once. Tokens live 360 seconds.
 
 - **The suite checks a `request_uri` of 60 s**: `FAPIBrazilOBCheckPARResponseExpiresIn` cites
   "the minimum expiration time of request_uri must be 60 seconds"; v2.2.0 (5.1 item 16) says

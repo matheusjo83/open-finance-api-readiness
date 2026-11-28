@@ -1,0 +1,41 @@
+# Our own detectors (make probes; services/security/src/security_tools/probes.py): the requests
+# the conformance suite's plan never makes, as the realm's client ofar-probe, against the
+# deployed Keycloak and the transmitter behind its mTLS gateway. Seconds, not minutes: run on
+# every deployed variant, the suite only on some.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: probes-run
+  namespace: security
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: probes
+          image: ofar/security-tools:local
+          imagePullPolicy: Never
+          args: ["python", "-m", "security_tools", "probes"]
+          env:
+            - { name: ISSUER, value: "https://keycloak.security.svc/realms/ofb" }
+            - { name: GATEWAY, value: "https://gateway.security.svc" }
+            # The transmitter's seed listing (a stand-in, not behind the gateway).
+            - { name: TRANSMITTER_INTERNAL, value: "http://transmitter.ofb.svc" }
+            - { name: PROBE_DIR, value: /probe }
+            # The variant deployed (make probes fills it in; empty: the clean baseline).
+            - { name: VARIANT, value: "DEPLOYED_VARIANT" }
+          resources:
+            requests: { cpu: 50m, memory: 64Mi }
+            limits: { memory: 256Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: probe, mountPath: /probe, readOnly: true }
+      volumes:
+        - name: probe
+          secret: { secretName: probe-security }

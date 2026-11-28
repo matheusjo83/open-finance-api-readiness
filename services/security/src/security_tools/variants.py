@@ -25,6 +25,9 @@ class Variant:
     description: str
     patch: Callable[[dict], None] | None = None  # the realm, in place (authorisation server)
     transmitter: str | None = None  # the transmitter's defect flag (resource server)
+    # What keeps the defect from showing from outside, if anything: then no detector can see it,
+    # and the report expects none to (decision 52).
+    masked_by: str | None = None
 
 
 def _receivers(r: dict) -> list[dict]:
@@ -98,7 +101,8 @@ VARIANTS = {v.id: v for v in (
     Variant("unbound-token", RS, "FAPI 1 Advanced 6.2.1-1 (via v2.2.0 5.1): tokens bound to the client's certificate",
             "The transmitter accepts a token with another client's certificate", transmitter="unbound-token"),
     Variant("expired-token", RS, "RFC 6750 3.1 (via v2.2.0 5.1 item 11): an expired token is refused",
-            "The transmitter accepts an expired token", transmitter="expired-token"),
+            "The transmitter accepts an expired token", transmitter="expired-token",
+            masked_by="introspection: Keycloak answers active false for an expired token, and the transmitter refuses it"),
     Variant("foreign-consent", RS, "7: the token's consent:<id> of the client's own consent",
             "The transmitter serves a client the consents of another client", transmitter="foreign-consent"),
     Variant("no-introspection", RS, "FAPI 1 Advanced via RFC 6749 4.1.2: a revoked token is refused",
@@ -121,4 +125,5 @@ def label(variant: str | None) -> dict:
     if variant is None:
         return {"variant": None, "layer": None, "requirement": None}
     v = VARIANTS[variant]
-    return {"variant": v.id, "layer": v.layer, "requirement": v.requirement, "description": v.description}
+    return {"variant": v.id, "layer": v.layer, "requirement": v.requirement, "description": v.description,
+            "masked_by": v.masked_by}

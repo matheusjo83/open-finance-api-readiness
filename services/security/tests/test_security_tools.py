@@ -59,8 +59,8 @@ def test_the_clients_differ_in_every_key(built):
     out, manifest = built
     keys = [{k["n"] for k in json.loads((out / "pki" / c["jwks"]).read_text())["keys"]}
             for c in manifest["clients"].values()]
-    assert len(keys) == 3 and all(a.isdisjoint(b) for i, a in enumerate(keys) for b in keys[i + 1:])
-    assert len({c["organisation_id"] for c in manifest["clients"].values()}) == 3
+    assert len(keys) == 4 and all(a.isdisjoint(b) for i, a in enumerate(keys) for b in keys[i + 1:])
+    assert len({c["organisation_id"] for c in manifest["clients"].values()}) == 4
 
 
 def test_the_walk_has_its_redirect_and_secrets(built):
@@ -134,7 +134,7 @@ def receivers(r):
 
 def test_every_client_follows_fapi_br(built):
     r = realm_of(built)
-    assert len(receivers(r)) == 3
+    assert len(receivers(r)) == 4
     for c in receivers(r):
         a = c["attributes"]
         assert c["clientAuthenticatorType"] == "client-jwt"                  # private_key_jwt (5.1 item 2)
@@ -154,6 +154,10 @@ def test_every_client_follows_fapi_br(built):
                    for u in c["redirectUris"])
         jwks = json.loads(a["jwks.string"])["keys"]
         assert jwks and all("d" not in k for k in jwks)
+    # Only the probes' client lives shorter than the realm's tokens (its own fixture).
+    lifespans = {c["clientId"]: c["attributes"].get("access.token.lifespan") for c in receivers(r)}
+    assert lifespans == {"ofar-client1": None, "ofar-client2": None, "ofar-walker": None,
+                         realm.PROBE_CLIENT: str(realm.PROBE_TOKEN_SECONDS)}
 
 
 def test_the_realm_follows_fapi_br(built):
@@ -387,19 +391,116 @@ def test_a_variant_is_rendered_and_labelled(tmp_path, built):
     assert (tmp_path / "transmitter-defects").read_text() == "" and (tmp_path / "variant").read_text() == ""
 
 
-def test_the_matrix_shows_what_detected_each_variant():
-    from security_tools.__main__ import matrix
-    lines = ['CONFORMANCE {"variant": null, "unexpected": []}',
-             'CONFORMANCE {"variant": "long-access-token", "layer": "authorisation-server", "requirement": "5.1 item 11", '
-             '"detected": true, "unexpected": ["fapi1-advanced-final", "fapi1-advanced-final-refresh-token"], '
-             '"unexpected_conditions": ["FAPIBrazilValidateExpiresIn"]}',
-             'CONFORMANCE {"variant": "expired-token", "layer": "resource-server", "requirement": "RFC 6750", '
-             '"detected": false, "unexpected": [], "unexpected_conditions": []}']
-    table = matrix(lines)
-    assert "| baseline | | | clean | 0 | none |" in table
-    assert "| `long-access-token` | authorisation-server | 5.1 item 11 | yes | 2 | `FAPIBrazilValidateExpiresIn` |" in table
-    assert "| `expired-token` | resource-server | RFC 6750 | **no** | 0 | none |" in table
-    assert table.count("\n") == 5
+def conformance_line(variant, unexpected=(), noise=(), conditions=()):
+    return "CONFORMANCE " + json.dumps({"variant": variant, "unexpected": list(unexpected), "noise": list(noise),
+                                        "unexpected_conditions": list(conditions)})
+
+
+def probes_line(variant, failed=(), error=()):
+    from security_tools import probes
+    return "PROBES " + json.dumps({"variant": variant, "probes": [
+        {"probe": p, "outcome": "failed" if p in failed else "error" if p in error else "passed"}
+        for p in probes.PROBES]})
+
+
+def test_the_report_tells_what_detected_each_variant():
+    from security_tools import report
+    lines = [conformance_line(None), probes_line(None),
+             conformance_line("long-access-token", ["fapi1-advanced-final"], conditions=["FAPIBrazilValidateExpiresIn"]),
+             probes_line("long-access-token"),
+             conformance_line("par-optional"), probes_line("par-optional", failed=["par-required"]),
+             # CI's runs of the suite's gaps: the probes alone.
+             probes_line("request-uri-60s", failed=["request-uri-lifespan"]),
+             probes_line("expired-token")]
+    runs = report.parse(lines)
+    assert [(r.variant, r.conformance is not None, r.probes is not None) for r in runs] == [
+        (None, True, True), ("long-access-token", True, True), ("par-optional", True, True),
+        ("request-uri-60s", False, True), ("expired-token", False, True)]
+    assert [report.verdict(r) for r in runs] == ["clean", "detected", "detected", "detected", "masked, as expected"]
+    j = report.judge(runs)
+    assert j["gate"] and j["failures"] == []
+    assert (j["observable_runs"], j["detected"]) == (3, 3)
+    assert (j["with_suite"], j["suite_alone"], j["probes_alone"], j["together"]) == (2, 1, 1, 2)
+    md = report.markdown(runs, "t")
+    assert "Gate: **ok**" in md
+    assert "| `par-optional` | authorisation-server | 5.1 item 3: PAR is required | no | **`par-required`** | detected |" in md
+    assert "| `request-uri-60s` |" in md and "| not run | **`request-uri-lifespan`** | detected |" in md
+    assert "| `par-required` | 5.1 item 3: PAR is required | `par-optional` | `par-optional` |" in md
+
+
+def test_the_report_gate_fails_on_what_it_cannot_vouch_for():
+    from security_tools import report
+    def failures(*lines):
+        return report.judge(report.parse(list(lines)))["failures"]
+    assert failures(probes_line("par-optional", failed=["par-required"])) == ["no baseline run"]
+    base = [conformance_line(None), probes_line(None)]
+    # A variant nothing caught; a masked one something did; a probe without a result.
+    assert failures(*base, conformance_line("foreign-consent"), probes_line("foreign-consent")) == [
+        "run 2 (foreign-consent): missed"]
+    assert failures(*base, probes_line("expired-token", failed=["expired-token-refused"])) == [
+        "run 2 (expired-token): detected, though masked"]
+    assert failures(*base, probes_line("par-optional", failed=["par-required"], error=["own-consents-only"])) == [
+        "run 2 (par-optional): probes without a result: own-consents-only"]
+    # The baseline is strict: an interrupted module or a failed probe is not clean.
+    assert failures(conformance_line(None, ["a"], noise=["a"]), probes_line(None)) == ["run 1 (baseline): not clean"]
+    assert failures(conformance_line(None), probes_line(None, failed=["par-required"])) == ["run 1 (baseline): not clean"]
+    assert failures(conformance_line(None)) == ["run 1 (baseline): no probes"]
+    # The suite's noise on a variant is not its detection.
+    assert failures(*base, conformance_line("foreign-consent", ["x"], noise=["x"]), probes_line("foreign-consent")) == [
+        "run 2 (foreign-consent): missed"]
+
+
+def test_every_gap_has_its_probe_and_every_probe_a_gap():
+    from security_tools import probes, variants
+    assert {p.gap for p in probes.PROBES.values()} == {"par-optional", "request-uri-60s", "expired-token", "foreign-consent"}
+    assert set(probes.CHECKS) == set(probes.PROBES)
+    assert all(p.gap in variants.VARIANTS for p in probes.PROBES.values())
+    assert [v for v in variants.VARIANTS.values() if v.masked_by] == [variants.VARIANTS["expired-token"]]
+
+
+def test_a_probe_signs_ps256_with_its_own_key(tmp_path):
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+    from security_tools import pki, probes
+    manifest = pki.build(tmp_path)
+    entry = next(k for k in json.loads((tmp_path / manifest["clients"]["probe"]["jwks"]).read_text())["keys"]
+                 if k["use"] == "sig")
+    key = probes.rsa_key(entry)
+    token = probes.ps256({"iss": "ofar-probe"}, key, entry["kid"])
+    head, body, sig = token.split(".")
+    assert json.loads(probes.base64.urlsafe_b64decode(head + "==")) == {"alg": "PS256", "typ": "JWT", "kid": entry["kid"]}
+    assert probes.claims_of(token) == {"iss": "ofar-probe"}
+    key.public_key().verify(probes.base64.urlsafe_b64decode(sig + "=" * (-len(sig) % 4)), f"{head}.{body}".encode(),
+                            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
+
+
+class Answer:
+    def __init__(self, status, location="", text=""):
+        self.status_code, self.headers, self.text = status, {"location": location}, text
+
+
+def test_the_authorisation_endpoint_refuses_with_an_error_not_a_login_page():
+    from security_tools import probes, realm
+    assert probes.refused(Answer(400))[0]
+    assert probes.refused(Answer(302, f"{realm.WALK_REDIRECT}#error=invalid_request&state=x")) == (
+        True, "redirect with error=invalid_request")
+    assert probes.refused(Answer(302, f"{realm.WALK_REDIRECT}?error=invalid_request"))[0]
+    assert probes.refused(Answer(200, text='<form id="kc-form-login">')) == (False, "HTTP 200 (the login page)")
+    assert not probes.refused(Answer(302, "https://keycloak.security.svc/realms/ofb/login-actions/authenticate"))[0]
+    # A code back at the client is not a refusal either.
+    assert not probes.refused(Answer(302, f"{realm.WALK_REDIRECT}#code=abc"))[0]
+
+
+def test_a_probe_whose_control_fails_has_no_result():
+    from security_tools import probes
+    def control_fails(_):
+        raise probes.ProbeError("control: its own consent: 401")
+    checks = {p: (lambda _: (True, "ok")) for p in probes.PROBES}
+    checks["own-consents-only"] = control_fails
+    results = {r["probe"]: r for r in probes.run_all(object(), checks)}
+    assert results["own-consents-only"]["outcome"] == "error"
+    assert "control" in results["own-consents-only"]["observed"]
+    assert {r["outcome"] for p, r in results.items() if p != "own-consents-only"} == {"passed"}
 
 
 def test_an_interrupted_module_is_noise_not_a_detection():
