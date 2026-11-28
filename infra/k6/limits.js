@@ -138,7 +138,7 @@ export function consents(seed) {
   const consent = customer.consents[0];
   const c = { id, kind: 'consents', route, origin: origin(id), token: CLIENT_TOKEN, object: null };
   const create = { data: { loggedUser: { document: { identification: customer.cpf, rel: 'CPF' } },
-                           permissions: ['ACCOUNTS_READ', 'RESOURCES_READ'] } };
+                           permissions: ['ACCOUNTS_READ', 'ACCOUNTS_BALANCES_READ', 'RESOURCES_READ'] } };
   for (let r = 0; r < CONSENTS_REQUESTS; r++) {
     if (route === 'consents.create') send(c, 'POST', `${CON}/consents`, 1, create);
     else if (route === 'consents.read') send(c, 'GET', `${CON}/consents/${consent}`, 1);

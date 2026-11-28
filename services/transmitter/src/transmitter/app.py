@@ -12,7 +12,14 @@ come through the gateway:
   to the consent; the other consents endpoints accept any bearer token;
 - POST /mock/consents/{consentId}/authorise stands for the customer's approval at the
   transmitter (the authorisation server calls it too, with the customer's CPF); GET /mock/seed
-  lists the seeded customers, consents and accounts.
+  lists the seeded customers and companies, their consents and accounts.
+
+A consent request asks for whole permission groups (permissions.py): the 422s of the groups and
+of business customers, and the groups of products not offered removed from what is granted. A
+business consent (`businessEntity`) is approved by a representative of the company; the
+accounts that need multiple approvers stay out of the list and answer 403
+STATUS_RESOURCE_PENDING_AUTHORISATION until enough representatives approve, and its simplified
+renewal is a 422 DEPENDE_MULTIPLA_ALCADA (decision 53).
 """
 
 from __future__ import annotations
@@ -30,6 +37,7 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import dataset as ds
+from . import permissions as groups
 from .consents import MAX_VALIDITY, Consent, ConsentStore, Extension, seed_consents
 from .limits import Limits, configured, follow_up_page, operation
 from .security import CERT_HEADER, GATEWAY_HEADER, Caller, Refused, Verifier, certificate, organisation_of, unverified_consent
@@ -67,9 +75,12 @@ DEFAULT_RECEIVER = str(uuid.uuid5(uuid.NAMESPACE_DNS, "receiver.ofb.svc"))
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str, title: str, detail: str) -> None:
+    def __init__(self, status: int, code: str, title: str, detail: str,
+                 more: list[tuple[str, str, str]] | None = None) -> None:
         super().__init__(detail)
         self.status, self.code, self.title, self.detail = status, code, title, detail
+        # Further errors of the same response, as (code, title, detail).
+        self.more = more or []
 
 
 def fmt(moment: datetime) -> str:
@@ -93,7 +104,7 @@ def api_of(path: str) -> str | None:
     return None
 
 
-def create_app(seed: int = 42, customers: int = 5,
+def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
                clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                limits: str | None = None, verifier: Verifier | None = None,
                seed_client: str | None = None) -> FastAPI:
@@ -102,7 +113,7 @@ def create_app(seed: int = 42, customers: int = 5,
     those requests are refused. `seed_client`: the client the seeded consents belong to (the
     walk's, TRANSMITTER_SEED_CLIENT)."""
     started = clock()
-    data = ds.build(seed, started.date(), customers)
+    data = ds.build(seed, started.date(), customers, companies)
     store = ConsentStore()
     for consent in seed_consents(data, started, seed_client):
         store.add(consent)
@@ -133,16 +144,18 @@ def create_app(seed: int = 42, customers: int = 5,
     def ok(request: Request, body: dict, status: int = 200) -> JSONResponse:
         return JSONResponse(body, status_code=status, headers=headers(request), media_type=JSON)
 
-    def error(request: Request, status: int, code: str, title: str, detail: str) -> JSONResponse:
+    def error(request: Request, status: int, code: str, title: str, detail: str,
+              more: list[tuple[str, str, str]] | None = None) -> JSONResponse:
         meta: dict = {"requestDateTime": fmt(clock())}
         if api_of(request.url.path) == "accounts":
             meta = {"totalRecords": 1, "totalPages": 1, **meta}
-        body = {"errors": [{"code": code, "title": title, "detail": detail}], "meta": meta}
+        errors = [{"code": c, "title": t, "detail": d} for c, t, d in [(code, title, detail), *(more or [])]]
+        body = {"errors": errors, "meta": meta}
         return JSONResponse(body, status_code=status, headers=headers(request), media_type=JSON_ERROR)
 
     @app.exception_handler(ApiError)
     async def on_api_error(request: Request, exc: ApiError):
-        return error(request, exc.status, exc.code, exc.title, exc.detail)
+        return error(request, exc.status, exc.code, exc.title, exc.detail, exc.more)
 
     @app.exception_handler(StarletteHTTPException)
     async def on_http_error(request: Request, exc: StarletteHTTPException):
@@ -181,7 +194,7 @@ def create_app(seed: int = 42, customers: int = 5,
         if counters.limits[endpoint][1] is not None and not follow_up_page(dict(request.query_params)):
             consent = store.get(consent_key, now) if consent_key else None
             if consent is not None and consent.status == "AUTHORISED":
-                key = counters.monthly_key(endpoint, request.url.path, consent.consent_id, consent.cpf, origin, now)
+                key = counters.monthly_key(endpoint, request.url.path, consent.consent_id, consent.holder(), origin, now)
             if key is not None and counters.monthly_exhausted(key):
                 return error(request, 423, "LIMITE_OPERACIONAL_EXCEDIDO", "Limite operacional excedido",
                              "O limite mensal de chamadas deste endpoint para o recurso foi atingido.")
@@ -269,7 +282,7 @@ def create_app(seed: int = 42, customers: int = 5,
             except (KeyError, TypeError):
                 raise bad_request("businessEntity.document fora do formato.") from None
         permissions = body.get("permissions")
-        if not isinstance(permissions, list) or not permissions or not all(p in PERMISSIONS for p in permissions):
+        if not isinstance(permissions, list) or not permissions or not all(isinstance(p, str) and p in PERMISSIONS for p in permissions):
             raise bad_request("permissions deve ser uma lista não vazia de permissões válidas.")
         if len(set(permissions)) != len(permissions):
             raise bad_request("permissions não deve conter itens duplicados.")
@@ -295,10 +308,14 @@ def create_app(seed: int = 42, customers: int = 5,
             raise bad_request("Corpo da requisição não é JSON válido.") from None
         cpf, cnpj, permissions, expiration, linked = parse_consent_request(payload)
         now = clock()
+        judgement = groups.judge(permissions, business=cnpj is not None)
+        errors = [(code, *groups.MESSAGES[code]) for code in judgement.codes]
         if expiration is not None and not (now < expiration <= now + MAX_VALIDITY):
-            raise ApiError(422, "DATA_EXPIRACAO_INVALIDA", "Data de expiração inválida",
-                           "expirationDateTime deve estar no futuro e em até 12 meses.")
-        consent = store.create(cpf, cnpj, permissions, expiration, linked, now,
+            errors.append(("DATA_EXPIRACAO_INVALIDA", "Data de expiração inválida",
+                           "expirationDateTime deve estar no futuro e em até 12 meses."))
+        if errors:
+            raise ApiError(422, *errors[0], more=errors[1:])
+        consent = store.create(cpf, cnpj, list(judgement.granted), expiration, linked, now,
                                client_id=caller.client_id if caller else None)
         return ok(request, consent_body(request, consent, read=False), status=201)
 
@@ -348,9 +365,12 @@ def create_app(seed: int = 42, customers: int = 5,
 
     def find_account(consent: Consent, account_id: str) -> ds.Account:
         account = data.accounts.get(account_id)
-        if account is None or account.customer_cpf != consent.cpf:
+        if account is None or account.holder != consent.holder():
             raise ApiError(404, "NAO_ENCONTRADO", "Conta não encontrada",
                            f"accountId {account_id} não pertence ao consentimento.")
+        if consent.pending(account):
+            raise ApiError(403, "STATUS_RESOURCE_PENDING_AUTHORISATION", "Recurso pendente de autorização",
+                           f"accountId {account_id} aguarda a aprovação de múltiplas alçadas.")
         return account
 
     def int_param(request: Request, name: str, default: int, low: int, high: int) -> int:
@@ -413,6 +433,14 @@ def create_app(seed: int = 42, customers: int = 5,
             raise bad_request("data.loggedUser.document.identification e rel são obrigatórios.") from None
         if not (isinstance(cpf, str) and re.fullmatch(r"\d{11}", cpf)) or not (isinstance(rel, str) and re.fullmatch(r"[A-Z]{3}", rel)):
             raise bad_request("loggedUser.document fora do formato.")
+        entity = None
+        if "businessEntity" in body:
+            try:
+                entity = body["businessEntity"]["document"]["identification"]
+                if not (isinstance(entity, str) and re.fullmatch(r"[0-9A-Z]{12}[0-9]{2}", entity)):
+                    raise TypeError
+            except (KeyError, TypeError):
+                raise bad_request("businessEntity.document fora do formato.") from None
         expiration = None
         if "expirationDateTime" in body:
             value = body["expirationDateTime"]
@@ -421,13 +449,25 @@ def create_app(seed: int = 42, customers: int = 5,
             expiration = datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
         consent = owned(find_consent(consent_id), caller)
         now = clock()
+        company = data.company(consent.cnpj)
         with store.lock:
-            if cpf != consent.cpf:
+            if consent.cnpj is None and cpf != consent.cpf:
                 raise ApiError(403, "NAO_AUTORIZADO", "Usuário não autorizado",
                                "Apenas o usuário que criou o consentimento pode renová-lo.")
+            # A business consent: any representative of the company may renew it.
+            if consent.cnpj is not None and (company is None or cpf not in company.representatives):
+                raise ApiError(403, "NAO_AUTORIZADO", "Usuário não autorizado",
+                               "O usuário não representa a empresa do consentimento.")
+            if entity is not None and entity != consent.cnpj:
+                raise ApiError(403, "NAO_AUTORIZADO", "Titular divergente",
+                               "businessEntity não corresponde ao titular do consentimento.")
             if consent.status != "AUTHORISED":
                 raise ApiError(422, "ESTADO_CONSENTIMENTO_INVALIDO", "Estado inválido do consentimento",
                                f"O consentimento está em status {consent.status}.")
+            if company is not None and company.approvers > 1:
+                raise ApiError(422, "DEPENDE_MULTIPLA_ALCADA", "Necessário aprovação de múltipla alçada.",
+                               "O consentimento informado não pode ser renovado sem redirecionamento porque "
+                               "depende de múltipla alçada para aprovação.")
             current = consent.expiration
             if expiration is not None and not (now < expiration <= now + MAX_VALIDITY
                                                and (current is None or expiration > current)):
@@ -463,7 +503,9 @@ def create_app(seed: int = 42, customers: int = 5,
         account_type = request.query_params.get("accountType")
         if account_type is not None and account_type not in ACCOUNT_TYPES:
             raise ApiError(400, "PARAMETRO_INVALIDO", "Parâmetro inválido", "accountType inválido.")
-        accounts = [a for a in data.accounts_of(consent.cpf) if account_type in (None, a.type)]
+        # Accounts still pending approvals are not listed (portal, "Orientações - [DC] Contas").
+        accounts = [a for a in data.accounts_of(consent.holder())
+                    if account_type in (None, a.type) and not consent.pending(a)]
         rows = [{
             "brandName": ds.BRAND_NAME, "companyCnpj": data.company_cnpj, "type": a.type,
             "compeCode": ds.COMPE_CODE, "branchCode": a.branch_code, "number": a.number,
@@ -559,7 +601,9 @@ def create_app(seed: int = 42, customers: int = 5,
     @app.post("/mock/consents/{consent_id}/authorise")
     async def authorise(consent_id: str, request: Request):
         """The customer's approval. The authorisation server sends the CPF of the customer who
-        logged in, which must be the consent's (the walk sends none)."""
+        logged in, which must be the consent's (the walk sends none). A business consent is
+        approved by a representative of the company (none sent: the one who created it); once
+        AUTHORISED, another representative's approval adds to its approvals."""
         consent = store.get(consent_id, clock())
         if consent is None:
             return JSONResponse({"error": "unknown consent"}, status_code=404)
@@ -568,12 +612,22 @@ def create_app(seed: int = 42, customers: int = 5,
             cpf = json.loads(body).get("cpf") if body else None
         except (ValueError, AttributeError):
             return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
-        if cpf is not None and cpf != consent.cpf:
+        company = data.company(consent.cnpj)
+        if consent.cnpj is None and cpf is not None and cpf != consent.cpf:
             return JSONResponse({"error": "the customer is not the consent's"}, status_code=403)
+        if consent.cnpj is not None:
+            cpf = cpf or consent.cpf
+            if company is None or cpf not in company.representatives:
+                return JSONResponse({"error": "the customer does not represent the consent's company"}, status_code=403)
         with store.lock:
+            if consent.cnpj is not None and consent.status == "AUTHORISED" and cpf not in consent.approvals:
+                consent.approvals.append(cpf)
+                return {"consentId": consent_id, "status": consent.status, "approvals": len(consent.approvals)}
             if consent.status != "AWAITING_AUTHORISATION":
                 return JSONResponse({"error": f"consent is {consent.status}"}, status_code=409)
             consent.status, consent.status_updated = "AUTHORISED", clock()
+            if consent.cnpj is not None:
+                consent.approvals.append(cpf)
         return {"consentId": consent_id, "status": consent.status}
 
     @app.get("/mock/seed")
@@ -586,6 +640,13 @@ def create_app(seed: int = 42, customers: int = 5,
                 "consents": [k for k, v in store.consents.items() if v.cpf == c.cpf and k.startswith("urn:transmitter:seed-")],
                 "accounts": [a.account_id for a in data.accounts_of(c.cpf)],
             } for c in data.customers],
+            "companies": [{
+                "cnpj": c.cnpj,
+                "representatives": list(c.representatives),
+                "approvers": c.approvers,
+                "consents": [k for k, v in store.consents.items() if v.cnpj == c.cnpj and k.startswith("urn:transmitter:seed-pj-")],
+                "accounts": [{"accountId": a.account_id, "approvals": a.approvals} for a in data.accounts_of(c.cnpj)],
+            } for c in data.companies],
         }
 
     instance = str(uuid.uuid4())

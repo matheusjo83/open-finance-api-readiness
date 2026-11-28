@@ -11,6 +11,12 @@ business-rule layer can rely on (docs/transmitter.md):
 - blocked and automatically invested amounts are zero; overdraft limits exist only for
   CONTA_DEPOSITO_A_VISTA and are unused;
 - CPFs and CNPJs carry valid check digits.
+
+Companies (business customers, decision 53) come after the people, from a random stream of their
+own, so adding them leaves every draw of the people's dataset as it was. Each has two
+representatives (people who are not personal customers) and accounts held by its CNPJ; a company
+with multiple approvers has its first account under a single approval and the others needing two
+(`approvals`), pending until a second representative approves.
 """
 
 from __future__ import annotations
@@ -49,6 +55,15 @@ class Customer:
 
 
 @dataclass(frozen=True)
+class Company:
+    cnpj: str
+    name: str
+    representatives: tuple[str, ...]
+    # Approvals its accounts need at most: 1, a single approval; 2, multiple approvers.
+    approvers: int
+
+
+@dataclass(frozen=True)
 class Transaction:
     transaction_id: str
     account_id: str
@@ -72,7 +87,7 @@ class Transaction:
 @dataclass
 class Account:
     account_id: str
-    customer_cpf: str
+    holder: str  # the CPF of a person or the CNPJ of a company
     type: str
     subtype: str
     branch_code: str
@@ -81,6 +96,8 @@ class Account:
     opened_on: date
     overdraft_limit: Decimal | None
     transactions: list[Transaction] = field(default_factory=list)
+    # Approvals the company's representatives must give before the account is shared.
+    approvals: int = 1
 
     @property
     def available_amount(self) -> Decimal:
@@ -102,9 +119,13 @@ class Dataset:
     company_cnpj: str
     customers: list[Customer]
     accounts: dict[str, Account]
+    companies: list[Company] = field(default_factory=list)
 
-    def accounts_of(self, cpf: str) -> list[Account]:
-        return [a for a in self.accounts.values() if a.customer_cpf == cpf]
+    def accounts_of(self, holder: str) -> list[Account]:
+        return [a for a in self.accounts.values() if a.holder == holder]
+
+    def company(self, cnpj: str | None) -> Company | None:
+        return next((c for c in self.companies if c.cnpj == cnpj), None)
 
 
 def _check_digit(digits: list[int], weights: list[int]) -> int:
@@ -214,7 +235,49 @@ def _transactions(rng: random.Random, account: Account, today: date) -> list[Tra
     return out
 
 
-def build(seed: int, today: date, customers: int = 5) -> Dataset:
+def _account(rng: random.Random, account_id: str, holder: str, type_: str, subtype: str, today: date,
+             approvals: int = 1) -> Account:
+    account = Account(
+        account_id=account_id,
+        holder=holder,
+        type=type_,
+        subtype=subtype,
+        branch_code=f"{rng.randrange(1, 10000):04d}",
+        number=f"{rng.randrange(10**7, 10**10)}",
+        check_digit=str(rng.randrange(10)),
+        opened_on=today - timedelta(days=rng.randrange(30, 360)),
+        overdraft_limit=Decimal(rng.randrange(5, 51) * 100) if type_ == "CONTA_DEPOSITO_A_VISTA" else None,
+        approvals=approvals,
+    )
+    account.transactions = _transactions(rng, account, today)
+    return account
+
+
+def _companies(seed: int, today: date, count: int, taken: set[str]) -> tuple[list[Company], list[Account]]:
+    """The first company has a single approval, the others multiple approvers."""
+    rng = random.Random(f"companies-{seed}")
+    companies, accounts = [], []
+
+    def fresh(draw) -> str:
+        value = draw(rng)
+        while value in taken:
+            value = draw(rng)
+        taken.add(value)
+        return value
+
+    for index in range(count):
+        company = Company(cnpj=fresh(cnpj), name=f"Empresa {index + 1}",
+                          representatives=(fresh(cpf), fresh(cpf)), approvers=1 if index == 0 else 2)
+        companies.append(company)
+        types = ["CONTA_DEPOSITO_A_VISTA", "CONTA_DEPOSITO_A_VISTA"] + (["CONTA_PAGAMENTO_PRE_PAGA"] if rng.random() < 0.5 else [])
+        for n, type_ in enumerate(types):
+            approvals = 1 if n == 0 else company.approvers
+            accounts.append(_account(rng, f"ACC-{seed}-PJ{index + 1:02d}-{n + 1}", company.cnpj, type_, "INDIVIDUAL",
+                                     today, approvals))
+    return companies, accounts
+
+
+def build(seed: int, today: date, customers: int = 5, companies: int = 3) -> Dataset:
     rng = random.Random(seed)
     company = cnpj(rng)
     people = [Customer(cpf=cpf(rng), name=f"Cliente {i + 1}") for i in range(customers)]
@@ -227,7 +290,7 @@ def build(seed: int, today: date, customers: int = 5) -> Dataset:
             account_id = f"ACC-{seed}-{index + 1:03d}-{n + 1}"
             account = Account(
                 account_id=account_id,
-                customer_cpf=person.cpf,
+                holder=person.cpf,
                 type=type_,
                 subtype="INDIVIDUAL" if rng.random() < 0.85 else "CONJUNTA_SIMPLES",
                 branch_code=f"{rng.randrange(1, 10000):04d}",
@@ -238,4 +301,7 @@ def build(seed: int, today: date, customers: int = 5) -> Dataset:
             )
             account.transactions = _transactions(rng, account, today)
             accounts[account_id] = account
-    return Dataset(seed=seed, today=today, company_cnpj=company, customers=people, accounts=accounts)
+    taken = {company, *(p.cpf for p in people)}
+    firms, firm_accounts = _companies(seed, today, companies, taken)
+    accounts.update({a.account_id: a for a in firm_accounts})
+    return Dataset(seed=seed, today=today, company_cnpj=company, customers=people, accounts=accounts, companies=firms)

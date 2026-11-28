@@ -67,9 +67,17 @@ in the walk).
 
 Item 19 was released as [v2.0.0](https://github.com/matheusjo83/open-finance-api-readiness/releases/tag/v2.0.0), with the security reference campaign of 2026-11-28.
 
+## Consent rules and business customers
+
+Designed on 2026-11-28 (decision 53), for v2.1.0.
+
+- [ ] **20. Rest of the consent state machine** ([transmitter.md](transmitter.md#permission-groups)): the permission groups and business customers with multiple approvers.
+  - [x] Stage 1: the transmitter judges the permission groups (the five 422s of the groups and of business customers, every one that applies), grants without the groups of products it does not offer (credit cards) and keeps the grouped ones; companies in the dataset (a stream of their own, the customers' draws unchanged), each with two representatives, one with a single approval and two with multiple approvers; a business consent approved by a representative, accounts pending a second approval left out of the list and answering 403 `STATUS_RESOURCE_PENDING_AUTHORISATION`, renewal by any representative and 422 `DEPENDE_MULTIPLA_ALCADA` with multiple approvers. The walk is unchanged.
+  - [ ] Stage 2: the walk's catalogue of creation requests (valid and each error) and business consents (representatives as Keycloak users, a second approval), and the proxy's business classes for them.
+  - [ ] Stage 3: the business rules (our own judge of the groups; an account served must be listed; a renewal of a consent with evidence of multiple approvers), in the detection report, gated, with the reference and focused campaigns.
+
 ## Later
 
-Each one is a release of its own, designed before it is built. Suggested order after item 19: the rest of the consent state machine, then Pix and several institutions.
+Each one is a release of its own, designed before it is built. Suggested order after item 20: Pix and several institutions.
 
-- Rest of the consent state machine: multiple approvers (`DEPENDE_MULTIPLA_ALCADA`) and the permission-group rules (`COMBINACAO_PERMISSOES_INCORRETA`), with business customers (CNPJ) in the dataset.
 - Payments (Pix), several simulated institutions, orchestration (Airflow), scale benchmark.

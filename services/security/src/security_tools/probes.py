@@ -45,7 +45,7 @@ from . import variants
 
 ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 CONSENTS = "/open-banking/consents/v3/consents"
-PERMISSIONS = ["ACCOUNTS_READ", "RESOURCES_READ"]
+PERMISSIONS = ["ACCOUNTS_READ", "ACCOUNTS_BALANCES_READ", "RESOURCES_READ"]  # a whole group
 # A synthetic CPF with valid check digits, of no seeded customer (like the suite's).
 CPF = "76109277673"
 

@@ -139,7 +139,7 @@ def renewed_consents(direct, seed) -> list[str]:
         user = {"document": {"identification": customer["cpf"], "rel": "CPF"}}
         created = direct.client.post(f"{CONSENTS}/consents", headers={"x-fapi-interaction-id": str(uuid.uuid4()),
                                                                      "authorization": "Bearer client"},
-                                     json={"data": {"loggedUser": user, "permissions": ["ACCOUNTS_READ", "RESOURCES_READ"],
+                                     json={"data": {"loggedUser": user, "permissions": ["ACCOUNTS_READ", "ACCOUNTS_BALANCES_READ", "RESOURCES_READ"],
                                                     "expirationDateTime": "2027-02-14T12:00:00Z"}})
         consent = created.json()["data"]["consentId"]
         direct.client.post(f"/mock/consents/{consent}/authorise")
