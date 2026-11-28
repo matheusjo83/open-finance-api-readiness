@@ -305,8 +305,10 @@ is two defects in one run.
 
 2026-11-28, kind on a laptop, `make variants` with the clean baseline first and last: 13 runs, the
 whole plan and the probes each (3.5 to 4.5 minutes a run, 51 in all), report
-`reports/variants/variants-20261128c.md`. Gate **ok**: both baselines clean (the plan's 67 modules
-as `suite.KNOWN` says, every probe passed), every probe with a result.
+`reports/variants/variants-20261128c.md` (not in git: the report and its logs are in the
+[v2.0.0 evidence](https://github.com/matheusjo83/open-finance-api-readiness/releases/tag/v2.0.0)).
+Gate **ok**: both baselines clean (the plan's 67 modules as `suite.KNOWN` says, every probe
+passed), every probe with a result.
 
 | Variant | Layer | Requirement | Suite | Our probes | Verdict |
 |---|---|---|---|---|---|
