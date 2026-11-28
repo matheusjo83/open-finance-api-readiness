@@ -27,6 +27,7 @@ def main() -> None:
     app = create_app(
         seed=int(os.environ.get("TRANSMITTER_SEED", "42")),
         customers=int(os.environ.get("TRANSMITTER_CUSTOMERS", "5")),
+        companies=int(os.environ.get("TRANSMITTER_COMPANIES", "3")),
         limits=os.environ.get("TRANSMITTER_LIMITS"),
         verifier=verifier(),
         seed_client=os.environ.get("TRANSMITTER_SEED_CLIENT") or None,

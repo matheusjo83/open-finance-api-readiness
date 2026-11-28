@@ -124,7 +124,7 @@ def test_monthly_limit_of_the_list_is_per_consent(app, api, seed):
     get = raw(app)
     created = api.post(CONSENTS + "/consents", json={"data": {
         "loggedUser": {"document": {"identification": customer["cpf"], "rel": "CPF"}},
-        "permissions": ["ACCOUNTS_READ", "RESOURCES_READ"]}}).json()["data"]["consentId"]
+        "permissions": ["ACCOUNTS_READ", "ACCOUNTS_BALANCES_READ", "RESOURCES_READ"]}}).json()["data"]["consentId"]
     TestClient(app).post(f"/mock/consents/{created}/authorise")
     for token in (customer["consents"][0], created):
         codes = [get(ACCOUNTS + "/accounts", token, "r").status_code for _ in range(9)]

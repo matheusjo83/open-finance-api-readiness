@@ -10,6 +10,11 @@ Transitions, applied lazily whenever a consent is read:
   or CUSTOMER_MANUALLY_REJECTED before authorisation);
 - POST /extends on an AUTHORISED consent changes its expirationDateTime (or makes it
   indeterminate) and records the extension; its history is GET /extensions, newest first.
+
+A business consent (with `businessEntity`, decision 53) is approved by a representative of the
+company; it is AUTHORISED with the first approval. An account of a company with multiple
+approvers stays pending under the consent until as many representatives as it needs have
+approved (`approvals`); a representative's approval after the first adds to them.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from .dataset import Dataset
+from .dataset import Account, Dataset
 
 AWAITING_TIMEOUT = timedelta(minutes=60)
 MAX_VALIDITY = timedelta(days=365)
@@ -67,10 +72,19 @@ class Consent:
     extensions: list[Extension] = field(default_factory=list)
     # The receiver's client that created it (through the gateway); None for the stand-ins.
     client_id: str | None = None
+    # The representatives who approved a business consent, in order (CPFs).
+    approvals: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
         if self.status_updated is None:
             self.status_updated = self.created
+
+    def holder(self) -> str:
+        return self.cnpj or self.cpf
+
+    def pending(self, account: Account) -> bool:
+        """The account still waits for approvals under this consent (multiple approvers)."""
+        return account.approvals > len(set(self.approvals)) if self.cnpj else False
 
     def reject(self, at: datetime, by: str, code: str) -> None:
         self.status, self.status_updated, self.rejection = "REJECTED", at, Rejection(by, code)
@@ -114,7 +128,12 @@ def seed_consents(dataset: Dataset, now: datetime, client_id: str | None = None)
 
     Every customer gets, in this order: an AUTHORISED consent with all accounts permissions,
     valid for a year, then one consent per non-happy path: expired, revoked, without balances
-    permission and still awaiting authorisation.
+    permission and still awaiting authorisation. The seeded consents stand for consents of before
+    the permission-group rules: the one without balances (ACCOUNTS_READ and RESOURCES_READ) is
+    not a whole group and could not be created now.
+
+    Every company gets a business consent created and approved by its first representative
+    (with multiple approvers, its accounts but the first are pending) and one still awaiting.
     """
     out: list[Consent] = []
     for index, customer in enumerate(dataset.customers, start=1):
@@ -146,6 +165,19 @@ def seed_consents(dataset: Dataset, now: datetime, client_id: str | None = None)
         ))
         out.append(Consent(
             consent_id=f"{prefix}-awaiting", cpf=cpf, cnpj=None, client_id=client_id,
+            permissions=list(ACCOUNTS_PERMISSIONS), created=now - timedelta(minutes=1),
+            expiration=now + timedelta(days=90),
+        ))
+    for index, company in enumerate(dataset.companies, start=1):
+        prefix, cpf = f"urn:transmitter:seed-pj-{index}", company.representatives[0]
+        out.append(Consent(
+            consent_id=f"{prefix}-authorised", cpf=cpf, cnpj=company.cnpj, client_id=client_id,
+            permissions=list(ACCOUNTS_PERMISSIONS), created=now - timedelta(days=10),
+            expiration=now + MAX_VALIDITY - timedelta(days=10), status="AUTHORISED",
+            status_updated=now - timedelta(days=10, minutes=-5), approvals=[cpf],
+        ))
+        out.append(Consent(
+            consent_id=f"{prefix}-awaiting", cpf=cpf, cnpj=company.cnpj, client_id=client_id,
             permissions=list(ACCOUNTS_PERMISSIONS), created=now - timedelta(minutes=1),
             expiration=now + timedelta(days=90),
         ))

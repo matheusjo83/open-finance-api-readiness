@@ -38,12 +38,13 @@ stand-ins stay for the tests in process, the proxy's own calls and the limits' k
 |---|---|---|
 | Accounts endpoints and the renewal (`POST .../extends`) take `Authorization: Bearer <consentId>` | A FAPI-BR access token (`authorization_code`) bound to the consent | The tests in process and the limits' k6 load, which measure the contract and the counting, not authentication (decision 50). |
 | Consents endpoints accept any bearer token | A `client_credentials` token | Same. |
-| `POST /mock/consents/{consentId}/authorise` (optional body `{"cpf": ...}`: the customer's, 403 if not the consent's) | The customer authenticates and approves at the transmitter | Keycloak calls it as it issues a customer's token for `consent:<id>`; the walk calls it directly. |
-| `GET /mock/seed` | — | Lists the seeded customers, consents and accounts so validators know what to call. |
+| `POST /mock/consents/{consentId}/authorise` (optional body `{"cpf": ...}`: the customer's, 403 if not the consent's; for a business consent, a representative of the company, and another representative's approval of an `AUTHORISED` one adds to its approvals) | The customer authenticates and approves at the transmitter | Keycloak calls it as it issues a customer's token for `consent:<id>`; the walk calls it directly. |
+| `GET /mock/seed` | — | Lists the seeded customers and companies (representatives, approvers), consents and accounts so validators know what to call. |
 | `GET /healthz` | — | Readiness probe, with an id of the instance (a fresh pod tells itself apart). |
 | `x-mock-client-org-id` request header | The `organizationId` of the caller's certificate | The origin and receiver of the [limits](#limits); without it, the fixed receiver id the telemetry uses. |
 
-A consent covers every account of its customer (no account selection at authorisation).
+A consent covers every account of its customer, or of its company for a business consent (no
+account selection at authorisation).
 
 ## Consent lifecycle
 
@@ -61,8 +62,42 @@ A consent covers every account of its customer (no account selection at authoris
 
 The time-based transitions are applied when the consent is read. `expirationDateTime` must be
 in the future and at most 12 months ahead (422 `DATA_EXPIRACAO_INVALIDA`); it may be omitted.
-Permissions must be known and not repeated; the permission-group rules (for example
-`COMBINACAO_PERMISSOES_INCORRETA`) are not checked yet.
+Permissions must be known and not repeated (otherwise 400).
+
+### Permission groups
+
+A consent request asks for whole groups of permissions (`transmitter/permissions.py`; Consents
+3.3.1 and the portal page "Orientações - [DC] Consentimento", 219480491, version 31 of
+2026-11-26; decision 53). Every 422 that applies is returned, in this order:
+
+| Code | When |
+|---|---|
+| `PERMISSAO_PF_PJ_EM_CONJUNTO` | PF registration permissions (`CUSTOMERS_PERSONAL_*`) with PJ ones (`CUSTOMERS_BUSINESS_*`) |
+| `INFORMACOES_PJ_NAO_INFORMADAS` | PJ registration permissions without `businessEntity` |
+| `PERMISSOES_PJ_INCORRETAS` | `businessEntity` with PF registration permissions |
+| `COMBINACAO_PERMISSOES_INCORRETA` | permissions that are not exactly a union of the table's groups (`ACCOUNTS_READ` with `RESOURCES_READ` alone, for example) |
+| `SEM_PERMISSOES_FUNCIONAIS_RESTANTES` | (only when none of the above applies) nothing but `RESOURCES_READ` left once the groups not offered are removed |
+| `DATA_EXPIRACAO_INVALIDA` | the expiration, as above |
+
+The transmitter offers accounts and registration data (PF and PJ) among the products whose
+resources are chosen one by one; credit cards it does not, so their groups are removed from the
+permissions it grants (a request of cards alone is the 422 above). Credit operations,
+investments and exchange are chosen by grouping, so their groups are kept, though the
+transmitter offers none of them. Our readings where the sources are silent: every applicable
+error is returned (the spec allows up to 13), a missing permission of the credit operations or
+investments group makes the combination incorrect, and the seeded consents stand for consents
+of before the rules (`-no-balances` is not a whole group).
+
+### Business customers and multiple approvers
+
+A consent with `businessEntity` (a CNPJ) covers the accounts of that company. It is approved by
+a representative of the company (the mock authorise with another CPF is 403, and so is any CPF
+for a company the transmitter does not hold) and is `AUTHORISED` with the first approval. An
+account of a company with multiple approvers needs a second representative's approval (portal,
+"Orientações - [DC] Contas", 1739096252): until then it is left out of `GET /accounts` and its
+endpoints answer 403 `STATUS_RESOURCE_PENDING_AUTHORISATION`, while the company's other
+accounts are shared at once. The API Resources, where a receiver would see the account as
+`PENDING_AUTHORISATION`, is not implemented.
 
 A renewal (`POST .../extends`) needs the customer's `authorization_code` token for the consent
 (on the stand-in path the consent itself as the bearer; otherwise 401), the `x-fapi-customer-ip-address` and
@@ -71,12 +106,16 @@ A renewal (`POST .../extends`) needs the customer's `authorization_code` token f
 and at most 12 months ahead (422 `DATA_EXPIRACAO_INVALIDA`); without it, the consent becomes
 indeterminate. Each renewal is recorded: `GET .../extensions` lists them newest first, each
 with its `expirationDateTime`, the `previousExpirationDateTime` it replaced, `requestDateTime`,
-the logged user and the two headers. Multiple approvers (`DEPENDE_MULTIPLA_ALCADA`) do not
-apply: there are no business customers yet.
+the logged user and the two headers.
+
+A business consent may be renewed by any representative of the company (otherwise 403), and a
+`businessEntity` in the renewal must be the consent's (otherwise 403). The consent of a company
+with multiple approvers cannot be renewed without a redirect: 422 `DEPENDE_MULTIPLA_ALCADA`,
+checked after the state (`ESTADO_CONSENTIMENTO_INVALIDO`) and before the date.
 
 The accounts endpoints answer only for an `AUTHORISED` consent (otherwise 401), with the
-permission the endpoint needs (otherwise 403) and for accounts of the consent's customer
-(otherwise 404).
+permission the endpoint needs (otherwise 403), for accounts of the consent's customer or company
+(otherwise 404) and not pending approvals (otherwise 403 `STATUS_RESOURCE_PENDING_AUTHORISATION`).
 
 ## Limits
 
@@ -98,8 +137,8 @@ tested, but every run stays in its first band (2500).
 
 ## Dataset
 
-`TRANSMITTER_SEED` (default 42) and `TRANSMITTER_CUSTOMERS` (default 5) fix the dataset; the
-dates are relative to the day the transmitter starts. The same seed and day always give the
+`TRANSMITTER_SEED` (default 42), `TRANSMITTER_CUSTOMERS` (default 5) and `TRANSMITTER_COMPANIES`
+(default 3) fix the dataset; the dates are relative to the day the transmitter starts. The same seed and day always give the
 same customers, accounts and transactions. Consents created at run time live in memory, so the
 Deployment has one replica and a restart forgets them.
 
@@ -115,6 +154,17 @@ Each customer has one to three accounts (always one `CONTA_DEPOSITO_A_VISTA`). S
 | `urn:transmitter:seed-<n>-awaiting` | each customer *n* | `AWAITING_AUTHORISATION` (rejected 60 minutes after start) |
 
 `/mock/seed` lists each customer's consents in this order, the authorised one first.
+
+The companies come from a random stream of their own, so the customers' dataset is the same with
+or without them. Each company has two representatives (people who are not personal customers,
+with valid CPFs) and two or three accounts held by its CNPJ. The first company has a single
+approval; the others have multiple approvers, and their accounts but the first need two
+approvals (`approvals` in `/mock/seed`).
+
+| Consent | Company | State |
+|---|---|---|
+| `urn:transmitter:seed-pj-<n>-authorised` | each company *n* | `AUTHORISED` by its first representative, all accounts permissions, about a year left; with multiple approvers, the accounts but the first are pending |
+| `urn:transmitter:seed-pj-<n>-awaiting` | each company *n* | `AWAITING_AUTHORISATION` |
 
 ### Invariants
 
@@ -142,6 +192,10 @@ against the pinned specs with openapi-core (status, headers, content type, body)
 seeded resources (all pages), the consent lifecycle, the error paths (400, 401, 403, 404, 422)
 and the invariants above. One test lowers the currency to `brl` and expects the validation to
 fail, so the harness is known to catch an out-of-spec response.
+
+`tests/test_consent_rules.py` checks the permission groups (each code, the order, what is
+granted, the conformance suite's own request), the companies, the pending accounts until a second
+approval and the business renewals.
 
 `tests/test_limits.py` checks the limits: the table against the requirements, the minute, the
 month and its turn at midnight in Brasília, what is not counted, and the overrides.
