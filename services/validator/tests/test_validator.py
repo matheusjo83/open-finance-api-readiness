@@ -206,8 +206,9 @@ def test_business(validate):
 
     pending = [e for e in ordered if e["status"] == 403 and "STATUS_RESOURCE_PENDING_AUTHORISATION" in (e["response_body"] or "")]
     # Two companies with multiple approvers, each read before (seeded consent) and before the
-    # second approval (new consent): detail and balances of each pending account.
-    assert pending and len(pending) % 4 == 0
+    # Per pending account: detail, balances and history with the seeded consent, detail and
+    # balances with the new one before its second approval.
+    assert pending and len(pending) % 5 == 0
     renewals = [e for e in ordered if e["operation"] == "consentsPostConsentsConsentIdExtends"
                 and "businessEntity" in e["request_body"]]
     assert [(e["status"], codes(e)) for e in renewals] == [

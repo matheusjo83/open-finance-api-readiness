@@ -132,6 +132,9 @@ def test_pending_accounts_until_a_second_representative_approves(api, seed):
         refused = api.get(f"{ACCOUNTS}/accounts/{account}/balances", token=token)
         assert refused.status_code == 403
         assert refused.json()["errors"][0]["code"] == "STATUS_RESOURCE_PENDING_AUTHORISATION"
+        # The transactions' error schema has only requestDateTime in meta (no undeclared totals).
+        history = api.get(f"{ACCOUNTS}/accounts/{account}/transactions", token=token)
+        assert history.status_code == 403 and list(history.json()["meta"]) == ["requestDateTime"]
     # A company with a single approval shares every account at once.
     listed = all_pages(api, f"{ACCOUNTS}/accounts", simple["consents"][0])
     assert [a["accountId"] for a in listed] == [a["accountId"] for a in simple["accounts"]]
