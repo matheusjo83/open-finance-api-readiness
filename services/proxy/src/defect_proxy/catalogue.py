@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import random
 import re
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -35,6 +36,16 @@ ROUTES = [
 ]
 TRANSACTION_ROUTES = {"accounts.transactions", "accounts.transactions-current"}
 PAGINATED_ROUTES = {"accounts.list"} | TRANSACTION_ROUTES
+ACCOUNT_ROUTES = {name for _, _, name in ROUTES if name.startswith("accounts.")}
+
+# The 422s of the permission groups and of business customers (Consents 3.3.1, decision 53).
+GROUP_CODES = ["PERMISSAO_PF_PJ_EM_CONJUNTO", "INFORMACOES_PJ_NAO_INFORMADAS", "PERMISSOES_PJ_INCORRETAS",
+               "COMBINACAO_PERMISSOES_INCORRETA", "SEM_PERMISSOES_FUNCIONAIS_RESTANTES"]
+PENDING = "STATUS_RESOURCE_PENDING_AUTHORISATION"
+# The products chosen by grouping (credit operations, investments, exchange), always kept.
+GROUPED_PREFIXES = ("LOANS_", "FINANCINGS_", "UNARRANGED_ACCOUNTS_OVERDRAFT_", "INVOICE_FINANCINGS_",
+                    "BANK_FIXED_INCOMES_", "CREDIT_FIXED_INCOMES_", "FUNDS_", "VARIABLE_INCOMES_",
+                    "TREASURE_TITLES_", "EXCHANGES_")
 
 # Required fields per route, under /data (a list item for the list routes).
 REQUIRED_FIELDS = {
@@ -67,6 +78,7 @@ class Exchange:
     headers: dict[str, str]  # lower-case names
     body: Any  # parsed JSON, or None
     upstream_status: int = 0
+    request_body: Any = None  # parsed JSON, or None
     replaced: Callable[[str], Awaitable[tuple[int, dict[str, str], Any]]] | None = None
 
     @property
@@ -87,6 +99,19 @@ class Exchange:
     def ok_json(self) -> bool:
         return 200 <= self.status < 300 and isinstance(self.body, dict) and "data" in self.body
 
+    @property
+    def error_codes(self) -> list[str]:
+        errors = self.body.get("errors") if isinstance(self.body, dict) else None
+        return [e.get("code") for e in errors if isinstance(e, dict)] if isinstance(errors, list) else []
+
+    @property
+    def request_data(self) -> dict:
+        data = self.request_body.get("data") if isinstance(self.request_body, dict) else None
+        return data if isinstance(data, dict) else {}
+
+    def link(self, path: str) -> str:
+        return f"http://{self.request_headers.get('host', 'transmitter')}{path}"
+
 
 @dataclass
 class Injection:
@@ -103,6 +128,8 @@ class Context:
 
     substitute_token: Callable[["Exchange"], Awaitable[str | None]]
     extensions: Callable[[str], Awaitable[list[dict]]]
+    # The consent as the transmitter has it (its read's data), or None.
+    consent: Callable[[str], Awaitable[dict | None]]
 
 
 @dataclass
@@ -114,6 +141,8 @@ class Defect:
     inject: Callable[[Exchange, random.Random, Context], Awaitable[Injection | None]]
     default_rate: float = 0.05
     tags: list[str] = field(default_factory=list)
+    # The routes it can apply to (None: every route), for the check of the rates (selection.py).
+    routes: frozenset[str] | None = None
 
 
 def _items(ex: Exchange) -> list[tuple[str, dict]]:
@@ -328,9 +357,127 @@ async def _not_reflected(ex: Exchange, rng: random.Random, ctx: Context) -> Inje
     return Injection("previous", "/data/expirationDateTime", f"{before} -> {previous} (before the last renewal)")
 
 
+def _now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _served(ex: Exchange, data: dict, path: str, status: int = 200, meta: dict | None = None) -> None:
+    """Replaces the response with a success of `data`, keeping the interaction id and version."""
+    ex.status = status
+    ex.headers = {k: v for k, v in ex.headers.items() if k in ("x-fapi-interaction-id", "x-v")}
+    ex.headers["content-type"] = "application/json"
+    ex.body = {"data": data, "links": {"self": ex.link(path)}, "meta": meta or {"requestDateTime": _now()}}
+
+
+def _group_refusal(ex: Exchange) -> bool:
+    return ex.route == "consents.create" and ex.status == 422 and any(c in GROUP_CODES for c in ex.error_codes)
+
+
+def _requested(ex: Exchange) -> list[str]:
+    permissions = ex.request_data.get("permissions")
+    return [p for p in permissions if isinstance(p, str)] if isinstance(permissions, list) else []
+
+
+async def _rule_ignored(ex: Exchange, rng: random.Random, ctx: Context) -> Injection | None:
+    """A request the groups refuse answered as if it were valid: a consent created with what was asked."""
+    asked = _requested(ex)
+    if not asked:
+        return None
+    before = ",".join(ex.error_codes)
+    consent_id = f"urn:transmitter:{uuid.UUID(int=rng.getrandbits(128), version=4)}"
+    now = _now()
+    data = {"consentId": consent_id, "creationDateTime": now, "status": "AWAITING_AUTHORISATION",
+            "statusUpdateDateTime": now, "permissions": asked}
+    expiration = ex.request_data.get("expirationDateTime")
+    if isinstance(expiration, str):
+        data["expirationDateTime"] = expiration
+    _served(ex, data, f"{CONSENTS}/consents/{consent_id}", status=201)
+    return Injection("created", "status", f"422 {before} replaced by 201 {consent_id}")
+
+
+async def _wrong_error(ex: Exchange, rng: random.Random, ctx: Context) -> Injection | None:
+    """One of the group codes swapped for another code of the enum (or ERRO_NAO_MAPEADO)."""
+    present = ex.error_codes
+    index = rng.choice([i for i, c in enumerate(present) if c in GROUP_CODES])
+    variant = "unmapped" if rng.random() < 0.3 else "other-code"
+    others = ["ERRO_NAO_MAPEADO"] if variant == "unmapped" else [c for c in GROUP_CODES if c not in present]
+    if not others:
+        return None
+    error = ex.body["errors"][index]
+    before, error["code"] = error["code"], rng.choice(others)
+    return Injection(variant, f"/errors/{index}/code", f"{before} -> {error['code']}")
+
+
+def _trim_variants(ex: Exchange) -> list[str]:
+    if not (ex.ok_json and ex.route == "consents.create" and isinstance(ex.body["data"], dict)):
+        return []
+    granted = ex.body["data"].get("permissions")
+    if not isinstance(granted, list):
+        return []
+    variants = []
+    if set(_requested(ex)) - set(granted):
+        variants.append("kept-not-offered")
+    if any(isinstance(p, str) and p.startswith(GROUPED_PREFIXES) for p in granted):
+        variants.append("dropped-grouped")
+    return variants
+
+
+async def _not_trimmed(ex: Exchange, rng: random.Random, ctx: Context) -> Injection:
+    variant = rng.choice(_trim_variants(ex))
+    data = ex.body["data"]
+    before = list(data["permissions"])
+    if variant == "kept-not-offered":
+        data["permissions"] = _requested(ex)
+        added = [p for p in data["permissions"] if p not in before]
+        return Injection(variant, "/data/permissions", f"not offered, granted anyway: {','.join(added)}")
+    data["permissions"] = [p for p in before if not p.startswith(GROUPED_PREFIXES)]
+    dropped = [p for p in before if p not in data["permissions"]]
+    return Injection(variant, "/data/permissions", f"grouped product removed: {','.join(dropped)}")
+
+
+def _pending_applies(ex: Exchange) -> bool:
+    return ex.route in ("accounts.detail", "accounts.balances") and ex.status == 403 and PENDING in ex.error_codes
+
+
+async def _pending_served(ex: Exchange, rng: random.Random, ctx: Context) -> Injection:
+    """An account still waiting for approvals served as if it were approved."""
+    if ex.route == "accounts.balances":
+        data = {"availableAmount": {"amount": f"{rng.randrange(1000, 2000000) / 100:.2f}", "currency": "BRL"},
+                "blockedAmount": {"amount": "0.00", "currency": "BRL"},
+                "automaticallyInvestedAmount": {"amount": "0.00", "currency": "BRL"}, "updateDateTime": _now()}
+    else:
+        data = {"compeCode": "999", "branchCode": f"{rng.randrange(1, 10000):04d}",
+                "number": f"{rng.randrange(10**7, 10**10)}", "checkDigit": str(rng.randrange(10)),
+                "type": "CONTA_DEPOSITO_A_VISTA", "subtype": "INDIVIDUAL", "currency": "BRL"}
+    _served(ex, data, ex.path, meta={"totalRecords": 1, "totalPages": 1, "requestDateTime": _now()})
+    return Injection("served", "status", f"403 {PENDING} replaced by the account's data")
+
+
+def _approvals_applies(ex: Exchange) -> bool:
+    return ex.route == "consents.extend" and ex.status == 422 and "DEPENDE_MULTIPLA_ALCADA" in ex.error_codes
+
+
+async def _approvals_ignored(ex: Exchange, rng: random.Random, ctx: Context) -> Injection | None:
+    """The renewal of a consent with multiple approvers answered as done (the transmitter's
+    consent, with the expiration asked for)."""
+    consent_id = ex.path[len(f"{CONSENTS}/consents/"):-len("/extends")]
+    data = await ctx.consent(consent_id)
+    if not data:
+        return None
+    data = {k: v for k, v in data.items() if k in ("consentId", "creationDateTime", "status", "statusUpdateDateTime",
+                                                    "permissions", "expirationDateTime")}
+    expiration = ex.request_data.get("expirationDateTime")
+    if isinstance(expiration, str):
+        data["expirationDateTime"] = expiration
+    else:
+        data.pop("expirationDateTime", None)
+    _served(ex, data, f"{CONSENTS}/consents/{consent_id}", status=201)
+    return Injection("renewed", "status", "422 DEPENDE_MULTIPLA_ALCADA replaced by 201")
+
+
 CATALOGUE: list[Defect] = [
     Defect("missing-required-field", "contract", "A required field is removed from the body.",
-           _missing_required_applies, _missing_required),
+           _missing_required_applies, _missing_required, routes=frozenset(REQUIRED_FIELDS)),
     Defect("invalid-format", "contract", "An amount or date-time breaks its pattern.",
            _invalid_format_applies, _invalid_format),
     Defect("missing-interaction-id", "contract", "The x-fapi-interaction-id response header is dropped.",
@@ -339,19 +486,39 @@ CATALOGUE: list[Defect] = [
            "A field the specification does not declare is added (no schema sets additionalProperties: false).",
            _undeclared_field_applies, _undeclared_field),
     Defect("inconsistent-balance", "business", "availableAmount no longer equals the signed sum of completed transactions.",
-           _inconsistent_balance_applies, _inconsistent_balance),
+           _inconsistent_balance_applies, _inconsistent_balance, routes=frozenset({"accounts.balances"})),
     Defect("broken-pagination", "business", "A page repeats an item, loses its next link or misreports totalRecords.",
-           lambda ex: bool(_pagination_variants(ex)), _broken_pagination),
+           lambda ex: bool(_pagination_variants(ex)), _broken_pagination, routes=frozenset(PAGINATED_ROUTES)),
     Defect("consent-not-enforced", "business", "An expired, revoked or unauthorised consent is served data instead of a 401.",
-           _consent_not_enforced_applies, _consent_not_enforced, default_rate=0.5),
+           _consent_not_enforced_applies, _consent_not_enforced, default_rate=0.5, routes=frozenset(ACCOUNT_ROUTES)),
     Defect("transaction-outside-window", "business", "A transaction is dated outside the requested booking window.",
-           _outside_window_applies, _outside_window),
+           _outside_window_applies, _outside_window, routes=frozenset(TRANSACTION_ROUTES)),
     # Appended, so the classes above keep their bands of the draw (selection.py).
     Defect("broken-extension-history", "business",
            "The renewal history is out of order or a previousExpirationDateTime does not chain.",
-           lambda ex: bool(_history_variants(ex)), _broken_history),
+           lambda ex: bool(_history_variants(ex)), _broken_history, routes=frozenset({"consents.extensions"})),
     Defect("extension-not-reflected", "business",
            "A renewed consent is read with the expiration from before its last renewal.",
-           _not_reflected_applies, _not_reflected),
+           _not_reflected_applies, _not_reflected, routes=frozenset({"consents.read"})),
+    # The consent rules (decision 53): they apply only to responses the earlier walk never had
+    # (a refusal of the groups, a trimmed grant, a pending account, a renewal refused for
+    # multiple approvers), so the draws of the earlier classes stay as they were. Off by default
+    # until the business rules that find them (backlog item 20, stage 3).
+    Defect("permission-rule-ignored", "business",
+           "A consent request the permission groups refuse (422) is created instead.",
+           _group_refusal, _rule_ignored, default_rate=0.0, routes=frozenset({"consents.create"})),
+    Defect("wrong-permission-error", "business",
+           "A refusal of the permission groups carries another code than the rule that applies.",
+           _group_refusal, _wrong_error, default_rate=0.0, routes=frozenset({"consents.create"})),
+    Defect("permissions-not-trimmed", "business",
+           "A created consent grants a product not offered, or drops a grouped product that must be kept.",
+           lambda ex: bool(_trim_variants(ex)), _not_trimmed, default_rate=0.0, routes=frozenset({"consents.create"})),
+    Defect("pending-resource-served", "business",
+           "An account still pending multiple approvals is served instead of a 403.",
+           _pending_applies, _pending_served, default_rate=0.0,
+           routes=frozenset({"accounts.detail", "accounts.balances"})),
+    Defect("multiple-approval-ignored", "business",
+           "The renewal of a consent with multiple approvers is done instead of a 422 DEPENDE_MULTIPLA_ALCADA.",
+           _approvals_applies, _approvals_ignored, default_rate=0.0, routes=frozenset({"consents.extend"})),
 ]
 BY_ID = {d.id: d for d in CATALOGUE}

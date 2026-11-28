@@ -16,7 +16,8 @@ from .conftest import only, zero_rates
 
 CONTRACT = ["missing-required-field", "invalid-format", "missing-interaction-id", "undeclared-field"]
 BUSINESS = ["inconsistent-balance", "broken-pagination", "consent-not-enforced", "transaction-outside-window",
-            "broken-extension-history", "extension-not-reflected"]
+            "broken-extension-history", "extension-not-reflected", "permission-rule-ignored", "wrong-permission-error",
+            "permissions-not-trimmed", "pending-resource-served", "multiple-approval-ignored"]
 # The rule each contract class must trip (it may trip others too).
 EXPECTED_RULE = {
     "missing-required-field": "schema.body",
@@ -71,7 +72,9 @@ def test_renewals(validate):
         by_op.setdefault(e["operation"], []).append(e)
     customers = len({e["path"] for e in by_op["consentsGetConsentsConsentIdExtensions"]})
     assert customers == 5
-    renewals = by_op["consentsPostConsentsConsentIdExtends"]
+    all_renewals = by_op["consentsPostConsentsConsentIdExtends"]
+    # The customers' renewals (the companies' come with their businessEntity, in test_business).
+    renewals = [e for e in all_renewals if "businessEntity" not in e["request_body"]]
     assert sorted(e["status"] for e in renewals) == [201] * 10 + [422] * 10
     histories = by_op["consentsGetConsentsConsentIdExtensions"]
     assert len(histories) == 10 and {e["consent"] for e in histories} == {CLIENT_TOKEN, CLIENT_TOKEN_RENEWED}
@@ -174,3 +177,43 @@ def test_part_writer():
     writer.flush()
     assert sorted(store.objects) == [f"contract/run=r/part-0000{i}-w1.jsonl" for i in (1, 2, 3)]
     assert [r["n"] for r in store.records()] == list(range(5)) and writer.written == 5
+
+
+def test_business(validate):
+    """The consent rules' part of the walk on the clean transmitter: each creation request as the
+    groups say, the companies' consents with their pending accounts until the second approval,
+    and the business renewals."""
+    from contract_validator.walk import CREATION_CASES
+
+    result = validate(zero_rates())
+    ordered = sorted(result.exchanges, key=lambda e: e["seq"])
+    creates = [e for e in ordered if e["operation"] == "consentsPostConsents"]
+
+    def codes(e):
+        return sorted(x["code"] for x in json.loads(e["response_body"])["errors"]) if e["status"] == 422 else []
+    # The catalogue comes after every customer's creations, in its own order.
+    tail = creates[-(len(CREATION_CASES) + 2):]
+    catalogue, business = tail[:len(CREATION_CASES)], tail[len(CREATION_CASES):]
+    assert [(e["status"], codes(e)) for e in catalogue] == [
+        (201, []), (201, []), (201, []), (201, []),
+        (422, ["COMBINACAO_PERMISSOES_INCORRETA"]), (422, ["COMBINACAO_PERMISSOES_INCORRETA"]),
+        (422, ["INFORMACOES_PJ_NAO_INFORMADAS", "PERMISSAO_PF_PJ_EM_CONJUNTO"]),
+        (422, ["INFORMACOES_PJ_NAO_INFORMADAS"]), (422, ["PERMISSOES_PJ_INCORRETAS"]),
+        (422, ["SEM_PERMISSOES_FUNCIONAIS_RESTANTES"])]
+    trimmed = json.loads(catalogue[1]["response_body"])["data"]["permissions"]
+    assert not any(p.startswith("CREDIT_CARDS_") for p in trimmed)
+    assert [e["status"] for e in business] == [201, 201]  # the two companies with multiple approvers
+
+    pending = [e for e in ordered if e["status"] == 403 and "STATUS_RESOURCE_PENDING_AUTHORISATION" in (e["response_body"] or "")]
+    # Two companies with multiple approvers, each read before (seeded consent) and before the
+    # second approval (new consent): detail and balances of each pending account.
+    assert pending and len(pending) % 4 == 0
+    renewals = [e for e in ordered if e["operation"] == "consentsPostConsentsConsentIdExtends"
+                and "businessEntity" in e["request_body"]]
+    assert [(e["status"], codes(e)) for e in renewals] == [
+        (201, []), (422, ["DEPENDE_MULTIPLA_ALCADA"]), (422, ["DEPENDE_MULTIPLA_ALCADA"])]
+    # After the second approval every account of the company is listed and served.
+    new_consent = json.loads(business[-1]["response_body"])["data"]["consentId"]
+    last_list = [e for e in ordered if e["operation"] == "accountsGetAccounts" and e["consent"] == new_consent][-1]
+    after = [e for e in ordered if e["seq"] > last_list["seq"] and e["consent"] == new_consent]
+    assert after and all(e["status"] == 200 for e in after)

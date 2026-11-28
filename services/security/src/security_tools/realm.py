@@ -47,6 +47,8 @@ PRODUCT_SCOPES = ("accounts", "consents", "resources", "customers", "credit-card
                   "treasure-titles", "funds", "exchanges")
 # services/security/src/security_tools/realm.py -> the repository root.
 DEFAULT_SCOPES = Path(__file__).resolve().parents[4] / "infra/security/keycloak-default-scopes.json"
+# Keycloak 26.8.2's default user profile, exported, with `cpf` declared (decision 53).
+USER_PROFILE = Path(__file__).resolve().parents[4] / "infra/security/keycloak-user-profile.json"
 
 
 def _scope(name: str, **attributes) -> dict:
@@ -160,8 +162,10 @@ def consent_scope() -> dict:
     return scope
 
 
-def build(manifest: dict, suite_base: str, cpf: str, default_scopes: Path = DEFAULT_SCOPES) -> dict:
+def build(manifest: dict, suite_base: str, cpf: str, default_scopes: Path = DEFAULT_SCOPES,
+          user_profile: Path | None = None) -> dict:
     """`cpf`: the customers' CPF (attribute `cpf`), which the consents the suite creates name."""
+    user_profile = user_profile or USER_PROFILE
     defaults = json.loads(default_scopes.read_text())
     scopes = copy.deepcopy(defaults["clientScopes"])
     scopes += [_scope(name) for name in PRODUCT_SCOPES]
@@ -190,7 +194,13 @@ def build(manifest: dict, suite_base: str, cpf: str, default_scopes: Path = DEFA
                    "firstName": u, "lastName": "OFAR", "attributes": {"cpf": [cpf]},
                    "credentials": [{"type": "password", "value": p, "temporary": False}]}
                   for u, p in USERS.items()],
-        "components": {"org.keycloak.keys.KeyProvider": [
+        "components": {
+            # The declarative user profile drops attributes it does not declare: `cpf` is
+            # declared (admin only), so the consent mapper can send it to the transmitter.
+            "org.keycloak.userprofile.UserProfileProvider": [
+                {"providerId": "declarative-user-profile", "subComponents": {},
+                 "config": {"kc.user.profile.config": [user_profile.read_text()]}}],
+            "org.keycloak.keys.KeyProvider": [
             {"name": "ps256", "providerId": "rsa-generated",
              "config": {"keySize": ["2048"], "active": ["true"], "enabled": ["true"],
                         "priority": ["100"], "algorithm": ["PS256"]}},
