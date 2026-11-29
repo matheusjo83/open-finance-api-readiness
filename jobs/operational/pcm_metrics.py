@@ -68,8 +68,10 @@ def pairs(client: DataFrame, server: DataFrame, tz: str) -> DataFrame:
 
 
 def _requirements_df(spark: SparkSession, req: dict) -> DataFrame:
+    measured = req["endpoints"]["measured"]
     rows = [(api["base_path"] + op.split(" ", 1)[1], op.split(" ", 1)[0], values["p95_ms"])
-            for api in req["endpoints"]["apis"].values() for op, values in api["operations"].items()]
+            for name, api in req["endpoints"]["apis"].items() if name in measured
+            for op, values in api["operations"].items()]
     return spark.createDataFrame(rows, "endpoint string, httpMethod string, sla_ms int")
 
 

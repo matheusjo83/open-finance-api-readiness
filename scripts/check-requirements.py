@@ -5,7 +5,8 @@ Usage: python -I scripts/check-requirements.py specs/operational/requirements.js
 - every operation of the pinned specs has requirements, and no other operation does;
 - each base path matches the spec's server URL;
 - each endpoint agrees with its frequency class, unless it names an exception or divergence;
-- only Consents go without limits;
+- only Consents and Payments go without limits (the manual for Consents, the portal's table for
+  Payments); the measured APIs are pinned ones;
 - every block cites declared sources, every source is cited, every divergence is declared;
 - the worked examples of the manual hold with the rules as written.
 
@@ -25,6 +26,9 @@ from urllib.parse import urlsplit
 import yaml
 
 METHODS = ("get", "post", "put", "patch", "delete")
+# The APIs without traffic or monthly limits: Consents (the manual, 5.1.1 and 5.2), Payments
+# (NA in the portal's table).
+UNLIMITED = ("consents", "payments")
 
 
 def half_up(value: float) -> int:
@@ -43,6 +47,9 @@ def check_operations(req: dict, specs: dict[str, dict]) -> list[str]:
     apis, out = req["endpoints"]["apis"], []
     if set(apis) != set(specs):
         out.append(f"APIs {sorted(apis)} are not the pinned ones {sorted(specs)}")
+    measured = req["endpoints"].get("measured", [])
+    if not measured or set(measured) - set(apis):
+        out.append(f"the measured APIs {measured} are not among the declared ones")
     for name in sorted(set(apis) & set(specs)):
         ours, theirs = set(apis[name]["operations"]), spec_operations(specs[name])
         out += [f"{name}: {op} has no requirements" for op in sorted(theirs - ours)]
@@ -63,9 +70,9 @@ def check_classes(req: dict, specs: dict[str, dict]) -> list[str]:
             if values["p95_ms"] != cls["p95_ms"]:
                 out.append(f"{api} {op}: p95 {values['p95_ms']} is not its class's {cls['p95_ms']}")
             for limit in ("tpm_min", "monthly_calls_min"):
-                if api.startswith("consents"):
+                if api.startswith(UNLIMITED):
                     if values[limit] is not None:
-                        out.append(f"{api} {op}: {limit} does not apply to Consents")
+                        out.append(f"{api} {op}: {limit} does not apply to {api.split('-')[0].title()}")
                 elif values[limit] is None or values[limit] < cls[limit]:
                     out.append(f"{api} {op}: {limit} {values[limit]} is below its class's {cls[limit]}")
                 elif values[limit] != cls[limit] and "exception" not in values:
@@ -118,7 +125,7 @@ def check_examples(req: dict, specs: dict[str, dict]) -> list[str]:
 
 CHECKS = (check_operations, check_classes, check_sources, check_examples)
 
-ACC, CON = "accounts-2.4.2", "consents-3.3.1"
+ACC, CON, PAY = "accounts-2.4.2", "consents-3.3.1", "payments-5.0.0"
 
 
 def _op(req: dict, api: str, op: str) -> dict:
@@ -137,6 +144,8 @@ BREAKAGES = (
     ("limit below its class", check_classes, lambda r: _op(r, ACC, "GET /accounts").update(monthly_calls_min=4)),
     ("exception not named", check_classes, lambda r: _op(r, ACC, "GET /accounts/{accountId}/balances").pop("exception")),
     ("limit on Consents", check_classes, lambda r: _op(r, CON, "POST /consents").update(tpm_min=2500)),
+    ("limit on Payments", check_classes, lambda r: _op(r, PAY, "POST /pix/payments").update(monthly_calls_min=240)),
+    ("unknown measured API", check_operations, lambda r: r["endpoints"]["measured"].append("loans-2.0.0")),
     ("limit missing on Accounts", check_classes, lambda r: _op(r, ACC, "GET /accounts").update(tpm_min=None)),
     ("divergence not named", check_classes, lambda r: _op(r, CON, "POST /consents/{consentId}/extends").pop("divergence")),
     ("bands out of order", check_classes, lambda r: r["frequency_classes"]["alta_tpm_by_active_consents"].reverse()),

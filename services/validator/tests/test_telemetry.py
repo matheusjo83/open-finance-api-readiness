@@ -20,7 +20,7 @@ from contract_validator.spec import spec_for
 from contract_validator.telemetry import Parties as ClientParties
 from contract_validator.telemetry import client_report, run_receiver, token_id, whole_ms
 from contract_validator.walk import Walker
-from defect_proxy.catalogue import ROUTES
+from defect_proxy.catalogue import PAYMENT_ROUTES, ROUTES
 from defect_proxy.labels import LabelSink
 from defect_proxy.labels import MemoryStore as LabelStore
 from defect_proxy.selection import parse_rates
@@ -108,7 +108,7 @@ def test_endpoints_are_the_required_ones(validate):
     result = validate(zero_rates())
     for reports in (result.client_reports, result.server_reports):
         assert {(r["report"]["httpMethod"], r["report"]["endpoint"]) for r in reports} == required
-    assert {(m, ENDPOINTS[name]) for m, _, name in ROUTES} == required
+    assert {(m, ENDPOINTS[name]) for m, _, name in ROUTES + PAYMENT_ROUTES} == required
 
 
 def test_additional_info(validate):
@@ -116,7 +116,10 @@ def test_additional_info(validate):
     result = validate(zero_rates())
     by_op: dict[tuple, list[dict]] = {}
     for r in result.client_reports:
-        by_op.setdefault((r["report"]["httpMethod"], r["report"]["endpoint"].split("/v")[1][2:]), []).append(r["report"])
+        endpoint = r["report"]["endpoint"]
+        # consents/..., accounts/...; payments/... apart (its POST /consents is another endpoint).
+        key = endpoint.split("/v5/", 1)[1] if "/payments/v5/" in endpoint else endpoint.split("/v")[1][2:]
+        by_op.setdefault((r["report"]["httpMethod"], ("payments:" if "/payments/v5/" in endpoint else "") + key), []).append(r["report"])
 
     def fields(method: str, path: str, ok: bool) -> set[frozenset]:
         return {frozenset(r["additionalInfo"]) for r in by_op[(method, path)] if (r["statusCode"] < 400) == ok}
@@ -132,6 +135,26 @@ def test_additional_info(validate):
     assert fields("DELETE", "consents/{consentId}", True) == {frozenset({"tokenId", "consentId"})}
     assert fields("GET", "accounts/{accountId}/balances", True) == {frozenset({"tokenId", "consentId"})}
     assert fields("GET", "accounts/{accountId}/balances", False) == {frozenset({"consentId"})}
+    # Payments ("Iniciação de Pagamentos - Regras de Obrigatoriedade", version 25).
+    created = fields("POST", "payments:consents", True)
+    immediate = {"tokenId", "authorisationFlowIntent", "personType", "paymentType", "localInstrument", "consentId", "status"}
+    company = {"companyProfileInfo", "naturezaJuridica", "porteEmpresa"}
+    assert created == {frozenset(immediate), frozenset(immediate | {"paymentSchedule"}), frozenset(immediate | company)}
+    assert fields("POST", "payments:consents", False) == {frozenset(
+        {"authorisationFlowIntent", "personType", "paymentType", "localInstrument", "errorCodes"})}
+    paid = {r["additionalInfo"]["paymentType"] for r in by_op[("POST", "payments:pix/payments")]}
+    assert paid == {"IMMEDIATE", "SCHEDULED"}
+    created_payment = [r for r in by_op[("POST", "payments:pix/payments")] if r["statusCode"] == 201]
+    assert all(set(r["additionalInfo"]) == {"tokenId", "authorisationFlow", "consentId", "paymentType", "status", "paymentList"}
+               for r in created_payment)
+    assert all(r["additionalInfo"]["paymentList"][0]["paymentId"] for r in created_payment)
+    reads = fields("GET", "payments:pix/payments/{paymentId}", True)
+    assert frozenset({"tokenId", "authorisationFlow", "consentId", "status"}) in reads
+    assert frozenset({"tokenId", "authorisationFlow", "consentId", "status", "rejectionReasonCode", "rejectionReasonDetail"}) in reads
+    assert frozenset({"tokenId", "authorisationFlow", "consentId", "status", "cancellationReason", "cancelledFrom"}) in reads
+    refused = by_op[("POST", "payments:pix/payments")]
+    assert {r["additionalInfo"].get("errorCodes") for r in refused if r["statusCode"] == 422} == {
+        "ERRO_IDEMPOTENCIA", "PAGAMENTO_DIVERGENTE_CONSENTIMENTO", "CONSENTIMENTO_PENDENTE_AUTORIZACAO"}
     for r in result.server_reports:
         create = r["report"]["httpMethod"] == "POST" and r["report"]["endpoint"].endswith("/consents")
         drop = "NONE" if r["report"]["statusCode"] == 201 else "NO_CREDENTIAL"

@@ -29,10 +29,15 @@ the file broken on purpose (22 of them).
 | `GET /accounts`, `/accounts/{accountId}`, `.../transactions` | baixa | 4000 | 1000 | 8 |
 | `GET .../balances`, `.../overdraft-limits` | alta | 1500 | 2500 or more | 420 |
 | `GET .../transactions-current` | alta | 1500 | 2500 or more | 240 |
+| Payments 5.0.0: the seven operations | alta | 1500 | n/a | n/a |
 
 The limits are minimums: a transmitter may allow more, never less. The TPM of `alta` grows with
 the active consents between the two institutions. The portal's table also has
-`/reserved-balances`, which is not in the pinned Accounts 2.4.2.
+`/reserved-balances`, which is not in the pinned Accounts 2.4.2. It lists five operations of
+Payments 5.0.0, without limits (NA); the two of `/consents/{consentId}/pix/payments` are not in
+it (a divergence: alta, as the others). Payments is declared and checked, not measured: the
+history, the operational job and the limits read `endpoints.measured` (Consents and Accounts),
+and the measurement of payments goes with the payment status reports (decision 54).
 
 ## Rules
 

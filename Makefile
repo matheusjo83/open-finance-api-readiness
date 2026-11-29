@@ -50,9 +50,8 @@ PAYMENTS_COMMIT := a703a91dd848ae3018655c2c54c793d77e833109
 PAYMENTS_VERSION := 5.0.0
 PAYMENTS_URL := https://raw.githubusercontent.com/OpenBanking-Brasil/all-services-repo/$(PAYMENTS_COMMIT)/api_payment_initiation_-_open_finance_brasil/$(PAYMENTS_VERSION).yaml
 PAYMENTS_SHA256 := 1ee893b757443bbc704ccd8ecee3bbff053bf6933c736c2bf14e25abfd2f9622
-# The APIs with operational requirements (specs/operational); payments join them in item 21's stage 2.
-REQUIREMENT_SPECS := specs/upstream/consents-$(CONSENTS_VERSION).yml specs/upstream/accounts-$(ACCOUNTS_VERSION).yml
-SPECS := $(REQUIREMENT_SPECS) specs/upstream/payments-$(PAYMENTS_VERSION).yml
+SPECS := specs/upstream/consents-$(CONSENTS_VERSION).yml specs/upstream/accounts-$(ACCOUNTS_VERSION).yml \
+  specs/upstream/payments-$(PAYMENTS_VERSION).yml
 
 # The PCM's API (Plataforma de Coleta de Métricas), the file the portal links as Telemetria v3.9.3.
 # Its info.version is always 1.0.0, so the commit names it. Not linted: not one of the APIs under test.
@@ -155,7 +154,7 @@ $(OIDF_DIR)/test_plan_parser.py: Makefile
 # every check must also notice a copy broken on purpose. Runs in the validator's environment (PyYAML).
 check-requirements: $(BIN)/uv specs
 	cd services/validator && uv run --locked python -I ../../scripts/check-requirements.py \
-	  ../../specs/operational/requirements.json $(REQUIREMENT_SPECS:%=../../%)
+	  ../../specs/operational/requirements.json $(SPECS:%=../../%)
 
 # Every transmitter response, happy and error paths, validated against the pinned specs.
 transmitter-test: $(BIN)/uv specs

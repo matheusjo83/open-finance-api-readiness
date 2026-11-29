@@ -49,6 +49,28 @@ A fixed sequence over `GET /mock/seed`, the same for every run:
   for `page-size=50`, a listing of its own: the business rules take a listing as the pages of
   one walk, consent, path and page size, so the same consent's two lists would be one).
 
+Then the payments (`payments_walk.py`, decision 54), last so the requests before keep their
+draws. Every body is signed with the walk's key, every POST and PATCH carries an
+`x-idempotency-key`, and a payment consent is read twice before it is used:
+
+- per customer, an immediate Pix that settles: the consent created (client credentials, scope
+  `payments`), read, approved by the customer (the real login, scope `payments consent:<id>`),
+  read; the payment created with the customer's token and read until it is final (every
+  `poll_seconds`, at most `poll_times`); the consent read again and its payments listed. Then a
+  new data consent reads every account's balances and whole history: the settlement as the
+  Accounts API shows it, read after it;
+- for the first customer besides: one creation per refusal of the consent (a QR code, an
+  immediate payment not for today, a recurring schedule, `DICT` without a key, a purpose that
+  does not fit, a schedule without `additionalInformation`); the settled payment sent again with
+  its key (the same payment) and with its key and another amount (`ERRO_IDEMPOTENCIA`), and its
+  cancellation (not allowed); a payment diverging from its consent; one beyond the balance
+  (`RJCT`); a scheduled one, cancelled, then the consent's cancellation of what is left;
+- for the first company with multiple approvers: a consent approved by its first representative
+  (`PARTIALLY_ACCEPTED`), a payment refused while it is pending, the second representative's
+  approval (a login of its own) and the payment.
+
+What each answer should be is for the business rules (stage 3), not the walk.
+
 A consent is always read before it is used, so the business rules know its state
 ([business-rules.md](business-rules.md)). It is read twice, the second time with a renewed
 client-credentials token: the proxy counts a repeated request, so this second read gets a draw
@@ -58,9 +80,9 @@ consent after it. When a full page comes without `links.next`, the walk
 asks for the next page number anyway, a careful client's probe. A dropped next link then
 shows up as a later page with items.
 
-It covers the 11 implemented operations. Every call carries a fresh `x-fapi-interaction-id`. That
-id joins the result with the proxy's label. With 5 customers and 3 companies it makes 413 calls
-and 42 logins.
+It covers the 18 implemented operations. Every call carries a fresh `x-fapi-interaction-id`. That
+id joins the result with the proxy's label. With 5 customers and 3 companies it makes 577 calls
+and 57 logins (the payments: 144 calls, 15 logins).
 
 ### Tokens and the way in (FAPI-BR, decision 50)
 
@@ -103,6 +125,9 @@ a removed `links.next` ends the pagination early.
 | `schema.body` | error | The body is valid against the response schema (one finding per schema error, with its JSON pointer) |
 | `interaction-id.echo` | error | The `x-fapi-interaction-id` sent comes back unchanged |
 | `strict.undeclared-field` | warning | Every body member is declared by the response schema |
+| `signature.present` | error | A response the spec declares as `application/jwt` is a signed message |
+| `signature.valid` | error | A compact JWS, PS256, `typ` JWT, signed by a key (`kid`) of the transmitter's organisation in the directory |
+| `signature.claims` | error | `iss` the transmitter's organisationId, `aud` the walk's, `iat` within 60 seconds, `jti` a version 4 UUID not seen before in the walk |
 
 The `schema.*` rules come from openapi-core (`iter_response_errors`) on the pinned files. The
 other two cover what the specs leave out:
@@ -116,7 +141,14 @@ other two cover what the specs leave out:
   the schema does not declare. `allOf`/`oneOf`/`anyOf` declare the union of their branches. A
   schema that sets `additionalProperties` (false, true or a schema) decides for itself, and a
   free-form object (no `properties`) accepts anything. It is a warning: an extra field is not
-  forbidden by the specs, only undocumented.
+  forbidden by the specs, only undocumented. A member the schema requires counts as declared even
+  without a property: the listing of Payments 5.0.0 requires seven it does not declare
+  ([spec-findings.md](spec-findings.md)).
+- **Signatures** (`signatures.py`). The Payments API signs its messages: the walk checks each
+  signed response against the Directory's stand-in (`directory.json`, the walk's Secret) and the
+  transmitter's organisationId (the seed's), then the `schema.*` and strict rules validate the
+  message without its claims, the spec read with `application/jwt` as JSON. A body that is not
+  a JWS at all gets only `signature.valid`.
 
 A result's `verdict` is `fail` with at least one error, `warn` with warnings only, `pass` otherwise.
 
@@ -156,7 +188,9 @@ Exchanges carry `run_id`, `walk_id`, `seq`, `ts`, `interaction_id`, `method`, `p
 `operation`, `consent` (the consent of the token's `consent:<id>`, none for a client credentials
 token; on the stand-in path the bearer), `request_headers` (without `authorization`),
 `request_body`, `status`, `response_headers` and `response_body`. The bodies are kept as text,
-so each route can be parsed with its own schema.
+so each route can be parsed with its own schema. For the Payments API's signed bodies,
+`request_message` and `response_message` keep their payloads as JSON, claims included, decoded
+but not checked (the results say whether they check): what the business rules read.
 
 ## Settings
 

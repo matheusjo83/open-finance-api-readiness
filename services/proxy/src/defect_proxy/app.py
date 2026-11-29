@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import dataclasses
 import json
 import uuid
 from datetime import datetime, timezone
@@ -94,6 +95,18 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         return data if isinstance(data, dict) else None
 
     context = Context(substitute_token=substitute_token, extensions=extensions, consent=consent)
+    # The server's organisation in the PCM reports: the transmitter's (GET /mock/seed), learnt
+    # at the first exchange, as the validator learns it from the same listing.
+    current: dict = {}
+
+    async def learn_parties() -> None:
+        if "parties" in current:
+            return
+        try:
+            organisation = (await client.get("/mock/seed")).json().get("organisationId")
+        except (httpx2.HTTPError, ValueError, AttributeError):
+            organisation = None
+        current["parties"] = dataclasses.replace(parties, server_org_id=organisation) if organisation else parties
 
     async def forward(request: Request, body: bytes, authorization: str | None = None) -> httpx2.Response:
         headers = [(k, v) for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP]
@@ -122,6 +135,7 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
             return None
 
     async def proxy(request: Request) -> Response:
+        await learn_parties()
         body = await request.body()
         upstream_response = await forward(request, body)
         route = route_of(request.method, request.url.path)
@@ -218,4 +232,4 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         Route("/_proxy/run", run),
         Route("/_proxy/flush", flush, methods=["POST"]),
         Route("/{path:path}", proxy, methods=methods),
-    ], lifespan=lifespan, middleware=[Middleware(TelemetryMiddleware, sink=reports, parties=parties)])
+    ], lifespan=lifespan, middleware=[Middleware(TelemetryMiddleware, sink=reports, parties=parties, current=current)])

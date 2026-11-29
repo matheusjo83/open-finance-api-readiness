@@ -92,7 +92,9 @@
   },
   "endpoints": {
     "sources": ["portal-referencia", "in-615"],
-    "note": "tpm_min and monthly_calls_min are null where the limit does not apply (Consents, 5.1.1 and 5.2).",
+    "note": "tpm_min and monthly_calls_min are null where the limit does not apply (Consents, 5.1.1 and 5.2; Payments, NA in the portal's table).",
+    "measured": ["consents-3.3.1", "accounts-2.4.2"],
+    "measured_note": "The APIs the history, the operational job and the limits measure. Payments is declared and checked; its measurement is left for the item of the payment status reports (decision 54).",
     "apis": {
       "consents-3.3.1": {
         "base_path": "/open-banking/consents/v3",
@@ -113,6 +115,18 @@
           "GET /accounts/{accountId}/transactions": { "frequency": "baixa", "p95_ms": 4000, "tpm_min": 1000, "monthly_calls_min": 8 },
           "GET /accounts/{accountId}/transactions-current": { "frequency": "alta", "p95_ms": 1500, "tpm_min": 2500, "monthly_calls_min": 240 },
           "GET /accounts/{accountId}/overdraft-limits": { "frequency": "alta", "p95_ms": 1500, "tpm_min": 2500, "monthly_calls_min": 420, "exception": "in-615 5.2 V" }
+        }
+      },
+      "payments-5.0.0": {
+        "base_path": "/open-banking/payments/v5",
+        "operations": {
+          "POST /consents": { "frequency": "alta", "p95_ms": 1500, "tpm_min": null, "monthly_calls_min": null },
+          "GET /consents/{consentId}": { "frequency": "alta", "p95_ms": 1500, "tpm_min": null, "monthly_calls_min": null },
+          "GET /consents/{consentId}/pix/payments": { "frequency": "alta", "p95_ms": 1500, "tpm_min": null, "monthly_calls_min": null, "divergence": "payments-consent-listing-not-in-table" },
+          "PATCH /consents/{consentId}/pix/payments": { "frequency": "alta", "p95_ms": 1500, "tpm_min": null, "monthly_calls_min": null, "divergence": "payments-consent-listing-not-in-table" },
+          "POST /pix/payments": { "frequency": "alta", "p95_ms": 1500, "tpm_min": null, "monthly_calls_min": null },
+          "GET /pix/payments/{paymentId}": { "frequency": "alta", "p95_ms": 1500, "tpm_min": null, "monthly_calls_min": null },
+          "PATCH /pix/payments/{paymentId}": { "frequency": "alta", "p95_ms": 1500, "tpm_min": null, "monthly_calls_min": null }
         }
       }
     }
@@ -198,6 +212,11 @@
     "daily_availability": [{ "section": "5.4.1", "available": 1360, "unavailable": 30, "percent": 97.84 }]
   },
   "divergences": {
+    "payments-consent-listing-not-in-table": {
+      "sources": ["portal-referencia"],
+      "what": "The portal's table lists five of the seven operations of Payments 5.0.0: GET and PATCH /consents/{consentId}/pix/payments are not in it.",
+      "chosen": "Alta, 1500 ms and no limits, as every other operation of the API in the table."
+    },
     "consents-renewal-frequency": {
       "sources": ["in-615", "portal-referencia"],
       "what": "The manual (5) says the endpoints of the consent API must be considered alta (1500 ms); the portal's table lists extends and extensions as baixa (4000 ms).",

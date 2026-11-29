@@ -38,6 +38,7 @@ LISTINGS = [ACCOUNTS_LIST, TRANSACTIONS, TRANSACTIONS_CURRENT]
 TRANSACTION_LISTINGS = [TRANSACTIONS, TRANSACTIONS_CURRENT]
 # The specs' default page-size.
 DEFAULT_PAGE_SIZE = 25
+PAYMENTS_PREFIX = "/open-banking/payments/"
 AMOUNT = T.DecimalType(20, 4)
 
 # The permission groups (Consents 3.3.1; portal "Orientações - [DC] Consentimento", 219480491,
@@ -308,20 +309,37 @@ def gold(silver_tables: dict[str, DataFrame]) -> DataFrame:
 
     # balance.matches-transactions: availableAmount equals the signed sum of the completed
     # transactions, over a complete transaction history of the account without repeated items.
-    # The balance belongs to the account, so the history may come from any consent of the walk.
+    # The balance belongs to the account, so the history may come from any consent of the walk,
+    # on the same side of the walk's payments (a settled payment changes the account; the walk
+    # reads it again under a new consent after them: decision 55); one of the balance's own
+    # consent comes first, then the one with the largest pages, then the one read first.
     history = summary.where(F.col("complete") & (F.col("duplicated_ids") == 0)).select("listing")
     signed = F.when(F.col("credit_debit_type") == "CREDITO", F.col("amount")).otherwise(-F.col("amount"))
     # Per usable history listing: its sum. An account can have several (page by page, and in one
-    # page of 1000): the one with the largest pages is used.
+    # page of 1000, of several consents).
     sums = (pages.where(F.col("operation") == TRANSACTIONS).join(history, "listing")
-            .groupBy("walk_id", "account_id", "listing").agg(F.max("page_size").alias("page_size"))
+            .groupBy("walk_id", "account_id", "listing")
+            .agg(F.max("page_size").alias("page_size"), F.min("seq").alias("first_seq"),
+                 F.first("consent", ignorenulls=True).alias("history_consent"))
             .join(items.where(F.col("payment_type") == "TRANSACAO_EFETIVADA")
                   .groupBy("listing").agg(F.sum(signed).alias("total")), "listing", "left")
-            .withColumn("expected", F.coalesce("total", F.lit(0).cast(AMOUNT)))
-            .withColumn("choice", F.row_number().over(Window.partitionBy("walk_id", "account_id")
-                                                      .orderBy(F.col("page_size").desc(), "listing")))
-            .where("choice = 1").select("walk_id", "account_id", "expected"))
-    bal = silver_tables["balances"].join(sums, ["walk_id", "account_id"], "left")
+            .withColumn("expected", F.coalesce("total", F.lit(0).cast(AMOUNT))))
+    own = F.coalesce(F.col("history_consent") == F.col("consent"), F.lit(False))
+    after = F.coalesce(F.col("seq") >= F.col("payments_seq"), F.lit(False))
+    history_after = F.coalesce(F.col("first_seq") >= F.col("payments_seq"), F.lit(False))
+    sides = (silver_tables["balances"].join(silver_tables["payments_start"], "walk_id", "left")
+             .select("interaction_id", after.alias("after")))
+    usable_sums = (sums.join(silver_tables["payments_start"], "walk_id", "left")
+                   .withColumn("history_after", history_after).drop("payments_seq"))
+    bal = (silver_tables["balances"].join(sides, "interaction_id")
+           .join(usable_sums, ["walk_id", "account_id"], "left")
+           .withColumn("expected", F.when(F.col("history_after") == F.col("after"), F.col("expected")))
+           .withColumn("listing", F.when(F.col("history_after") == F.col("after"), F.col("listing")))
+           .withColumn("choice", F.row_number().over(Window.partitionBy("interaction_id").orderBy(
+               F.coalesce(F.col("history_after") == F.col("after"), F.lit(False)).desc(), own.desc(),
+               F.col("page_size").desc_nulls_last(), F.col("first_seq").asc_nulls_last(), "listing")))
+           .where("choice = 1").drop("choice", "listing", "page_size", "first_seq", "history_consent", "total",
+                                     "after", "history_after"))
     differs = F.col("available_amount") != F.col("expected")
     balance_checks = _check(bal, "balance.matches-transactions",
                             _when(differs, F.col("expected").isNull() | F.col("available_amount").isNull()),
@@ -510,7 +528,12 @@ def build(exchanges: DataFrame, contract: DataFrame) -> dict[str, DataFrame]:
     excluded_pages = (tables["exchanges"].join(ok.select("interaction_id"), "interaction_id", "left_anti")
                       .where(F.col("operation").isin(LISTINGS))
                       .select("interaction_id", _listing().alias("listing"), _page().alias("page")))
-    inputs = {**tables, "accounts_calls": accounts_calls, "excluded_pages": excluded_pages}
+    # Where each walk's payments begin (decision 55): a settled payment changes an account, so a
+    # balance and a history on either side of it are not compared.
+    payments_start = (tables["exchanges"].where(F.col("path").startswith(PAYMENTS_PREFIX))
+                      .groupBy("walk_id").agg(F.min("seq").alias("payments_seq")))
+    inputs = {**tables, "accounts_calls": accounts_calls, "excluded_pages": excluded_pages,
+              "payments_start": payments_start}
     summary = listings(tables["listing_pages"], tables["listing_items"])
     tables["business_checks"] = (gold(inputs).unionByName(consent_rule_checks(inputs, ok, summary))
                                  .select(*CHECK_COLUMNS))

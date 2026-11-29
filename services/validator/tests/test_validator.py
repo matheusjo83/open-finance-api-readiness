@@ -35,7 +35,7 @@ def test_clean_transmitter_has_no_findings(validate):
     assert result.summary["verdicts"] == {"pass": len(result.results)}
     # The walk covers every implemented operation, error paths included.
     operations = {r["operation"] for r in result.results}
-    assert len(operations) == 11 and None not in operations
+    assert len(operations) == 18 and None not in operations  # Consents 5, Accounts 6, Payments 7
     assert {401, 403, 404, 422, 200, 201, 204} <= {r["status"] for r in result.results}
 
 
@@ -187,7 +187,9 @@ def test_business(validate):
 
     result = validate(zero_rates())
     ordered = sorted(result.exchanges, key=lambda e: e["seq"])
-    creates = [e for e in ordered if e["operation"] == "consentsPostConsents"]
+    # Up to the payments, which come last and create data consents of their own.
+    first_payment = next(i for i, e in enumerate(ordered) if e["path"].startswith("/open-banking/payments/"))
+    creates = [e for e in ordered[:first_payment] if e["operation"] == "consentsPostConsents"]
 
     def codes(e):
         return sorted(x["code"] for x in json.loads(e["response_body"])["errors"]) if e["status"] == 422 else []

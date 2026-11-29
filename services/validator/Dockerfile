@@ -17,7 +17,7 @@ RUN uv sync --frozen --no-dev --no-editable
 
 FROM python:3.13-slim-bookworm@sha256:a5a7017efc5969e00ae2b91c8eb0631049a569652aa4ffc4501769049ae45c72
 COPY --from=build /app/.venv /app/.venv
-COPY --from=specs consents-3.3.1.yml accounts-2.4.2.yml /app/specs/
+COPY --from=specs consents-3.3.1.yml accounts-2.4.2.yml payments-5.0.0.yml /app/specs/
 ENV PATH=/app/.venv/bin:$PATH PYTHONUNBUFFERED=1 SPECS_DIR=/app/specs
 USER 65532
 CMD ["python", "-m", "contract_validator"]

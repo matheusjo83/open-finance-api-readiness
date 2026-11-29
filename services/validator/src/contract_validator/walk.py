@@ -17,7 +17,8 @@ with a grouped product, and one per refusal of the groups), once per company; an
 consent read, used by its first representative on the list and every account (detail and
 balances: those pending approvals are refused), renewed by its second representative (refused
 with multiple approvers); and, for a company with multiple approvers, a new business consent
-approved by the first representative, used, approved by the second one and used again. A consent is always
+approved by the first representative, used, approved by the second one and used again. Then the
+payments (payments_walk.py, decision 54). A consent is always
 read before it is used, so the business rules know its state, and read twice: the second read
 carries a renewed client-credentials token, so it is a request of its own (a draw of its own)
 and the state is still known when one of the two fails the contract layer. Every Open Finance
@@ -42,7 +43,9 @@ from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from .auth import CLIENT_TOKEN, CLIENT_TOKEN_RENEWED, StandIn  # noqa: F401 (re-exported)
+from .payments_walk import PaymentsWalk
 from .rules import Exchange
+from .signatures import JWT, Messages
 
 ACCOUNTS = "/open-banking/accounts/v2"
 CONSENTS = "/open-banking/consents/v3"
@@ -95,17 +98,27 @@ class HttpClient(Protocol):
     def request(self, method: str, url: str, *, headers: dict[str, str], content: bytes | None = None) -> Any: ...
 
 
-class Walker:
+class Walker(PaymentsWalk):
     def __init__(self, client: HttpClient, today: Callable[[], date] = date.today, balance_consents: int = 2,
-                 auth=None, internal: HttpClient | None = None) -> None:
+                 auth=None, internal: HttpClient | None = None,
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
+                 poll_seconds: float = 0.5, poll_times: int = 20) -> None:
         """`client`: the Open Finance APIs (through the gateway in the cluster); `internal`: the
-        stand-in listing GET /mock/seed (the proxy directly), `client` when not given."""
+        stand-in listing GET /mock/seed (the proxy directly), `client` when not given. `clock`:
+        the signed messages' `iat`; `poll_seconds` and `poll_times`: how a payment is read until
+        it is final."""
         self.client, self.today, self.balance_consents = client, today, balance_consents
         self.internal = internal or client
         self.auth = auth or StandIn(self.internal)
+        self.clock, self.poll_seconds, self.poll_times = clock, poll_seconds, poll_times
+        # The URL the walk calls (the `aud` of its signed requests), and its messages' keys.
+        self.base = str(getattr(client, "base_url", "")).rstrip("/")
+        self.messages: Messages | None = None
+        self.organisation: str | None = None  # the transmitter's, from the seed
 
     def call(self, method: str, url: str, token: str | None, body: dict | None = None,
-             extra: dict[str, str] | None = None) -> tuple[Exchange, Any]:
+             extra: dict[str, str] | None = None, raw: str | None = None) -> tuple[Exchange, Any]:
+        """`raw`: a signed message, sent as it is (application/jwt)."""
         parts = urlsplit(url)
         headers = {"x-fapi-interaction-id": str(uuid.uuid4()), **self.auth.headers(), **(extra or {})}
         if token is not None:
@@ -114,6 +127,8 @@ class Walker:
         if body is not None:
             headers["content-type"] = "application/json"
             content = json.dumps(body).encode()
+        if raw is not None:
+            headers["content-type"], content = JWT, raw.encode()
         target = parts.path + (f"?{parts.query}" if parts.query else "")
         started, t0 = datetime.now(timezone.utc), time.perf_counter()
         response = self.client.request(method, target, headers=headers, content=content)  # reads the whole body
@@ -160,6 +175,10 @@ class Walker:
     def walk(self) -> Iterator[Exchange]:
         seed = self.seed()
         self.auth.prepare(seed)
+        self.organisation = seed.get("organisationId")
+        signer = self.auth.signer()
+        if signer is not None:
+            self.messages = Messages(signer, self.auth.directory_of(), self.clock, seed.get("organisationId"))
         today = self.today()
         window = urlencode({"fromBookingDate": (today - timedelta(days=365)).isoformat(), "toBookingDate": today.isoformat()})
         current = urlencode({"fromBookingDate": (today - timedelta(days=6)).isoformat(), "toBookingDate": today.isoformat()})
@@ -215,6 +234,7 @@ class Walker:
             yield from self.creation_cases(customers[index % len(customers)]["cpf"], company)
         for company in companies:
             yield from self.business(company)
+        yield from self.payments(seed)
 
     def create_body(self, cpf: str, permissions: list[str], cnpj: str | None = None, days: int = 90) -> dict:
         data: dict = {"loggedUser": {"document": {"identification": cpf, "rel": "CPF"}}, "permissions": permissions,

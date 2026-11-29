@@ -5,15 +5,17 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+import json
 import uuid
 from datetime import datetime, timezone
 from typing import Any
 
 from .results import PartWriter, Store
 from .rules import RULES, Exchange, check
+from .signatures import JWT, Messages, decode
 from .spec import Spec, spec_for
 from .auth import consent_of
-from .telemetry import Parties, client_record
+from .telemetry import Parties, PaymentsMemory, client_record
 from .walk import HttpClient, Walker
 
 
@@ -36,8 +38,9 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def result_record(run_id: str, walk_id: str, seq: int, spec: Spec, ex: Exchange) -> dict[str, Any]:
-    op, findings = check(spec, ex)
+def result_record(run_id: str, walk_id: str, seq: int, spec: Spec, ex: Exchange,
+                  messages: Messages | None = None) -> dict[str, Any]:
+    op, findings = check(spec, ex, messages)
     rules = sorted({f.rule for f in findings})
     severities = {f.severity for f in findings}
     return {
@@ -47,6 +50,15 @@ def result_record(run_id: str, walk_id: str, seq: int, spec: Spec, ex: Exchange)
         "verdict": "fail" if "error" in severities else "warn" if severities else "pass",
         "rules": rules, "findings": [f.as_dict() for f in findings],
     }
+
+
+def message(body: bytes | None, content_type: str) -> str | None:
+    """A signed body's payload, decoded but not checked (the results say whether it checks), as
+    JSON: what the business rules read of a Payments exchange."""
+    if not body or content_type.split(";")[0].strip().lower() != JWT:
+        return None
+    payload = decode(body.decode("ascii", "replace").strip())
+    return json.dumps(payload, ensure_ascii=False) if payload is not None else None
 
 
 def exchange_record(run_id: str, walk_id: str, seq: int, ex: Exchange, operation: str | None) -> dict[str, Any]:
@@ -59,6 +71,8 @@ def exchange_record(run_id: str, walk_id: str, seq: int, ex: Exchange, operation
         "request_body": ex.request_body.decode() if ex.request_body else None,
         "status": ex.status, "response_headers": ex.headers,
         "response_body": ex.body.decode("utf-8", errors="replace") if ex.body else None,
+        "request_message": message(ex.request_body, ex.request_headers.get("content-type", "")),
+        "response_message": message(ex.body, ex.content_type),
     }
 
 
@@ -74,16 +88,21 @@ def run(client: HttpClient, specs: list[Spec], store: Store, run_id: str | None 
     exchanges = PartWriter(store, f"exchanges/run={run_id}/", walk_id)
     reports = PartWriter(store, f"pcm/client/run={run_id}/", walk_id)
     verdicts, by_rule = collections.Counter(), collections.Counter()
+    memory = PaymentsMemory()
     seq = 0
     for ex in walker.walk():
         spec = spec_for(specs, ex.path)
         if spec is None:
             continue
+        # The server is the transmitter's organisation, as the seed lists it (the proxy's too).
+        organisation = walker.organisation
+        if organisation and parties.server_org_id != organisation:
+            parties = dataclasses.replace(parties, server_org_id=organisation)
         seq += 1
-        record = result_record(run_id, walk_id, seq, spec, ex)
+        record = result_record(run_id, walk_id, seq, spec, ex, walker.messages)
         results.add(record)
         exchanges.add(exchange_record(run_id, walk_id, seq, ex, record["operation"]))
-        telemetry = client_record(run_id, walk_id, spec, ex, parties)
+        telemetry = client_record(run_id, walk_id, spec, ex, parties, memory)
         if telemetry is not None:
             reports.add(telemetry)
         verdicts[record["verdict"]] += 1
