@@ -1,4 +1,5 @@
-"""HTTP layer: Consents 3.3.1 and Accounts 2.4.2 over the seeded dataset.
+"""HTTP layer: Consents 3.3.1 and Accounts 2.4.2 over the seeded dataset, and Payments 5.0.0
+(payments_api.py, decision 54).
 
 Through the mTLS gateway the transmitter is a FAPI-BR resource server (security.py): the
 consents endpoints take a client_credentials token with scope `consents` and see only the
@@ -11,8 +12,9 @@ come through the gateway:
   `Authorization: Bearer <consentId>` instead of a FAPI access or authorization_code token bound
   to the consent; the other consents endpoints accept any bearer token;
 - POST /mock/consents/{consentId}/authorise stands for the customer's approval at the
-  transmitter (the authorisation server calls it too, with the customer's CPF); GET /mock/seed
-  lists the seeded customers and companies, their consents and accounts.
+  transmitter, of a data consent or a payment consent (the authorisation server calls it too,
+  with the customer's CPF); GET /mock/seed lists the seeded customers and companies, their
+  consents and accounts.
 
 A consent request asks for whole permission groups (permissions.py): the 422s of the groups and
 of business customers, and the groups of products not offered removed from what is granted. A
@@ -37,14 +39,18 @@ from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from . import dataset as ds
+from . import jws
 from . import permissions as groups
+from . import payments_api
+from .payments import PaymentStore
 from .consents import MAX_VALIDITY, Consent, ConsentStore, Extension, seed_consents
 from .limits import Limits, configured, follow_up_page, operation
 from .security import CERT_HEADER, GATEWAY_HEADER, Caller, Refused, Verifier, certificate, organisation_of, unverified_consent
 
 CONSENTS = "/open-banking/consents/v3"
 ACCOUNTS = "/open-banking/accounts/v2"
-VERSIONS = {"consents": "3.3.1", "accounts": "2.4.2"}
+PAYMENTS = payments_api.PAYMENTS
+VERSIONS = {"consents": "3.3.1", "accounts": "2.4.2", "payments": payments_api.VERSION}
 
 JSON = "application/json"
 JSON_ERROR = "application/json; charset=utf-8"
@@ -72,6 +78,10 @@ MIN_PAGE_SIZE, MAX_PAGE_SIZE = 25, 1000
 # Stand-in for the organisationId of the caller's certificate (the origin of the limits).
 ORIGIN_HEADER = "x-mock-client-org-id"
 DEFAULT_RECEIVER = str(uuid.uuid5(uuid.NAMESPACE_DNS, "receiver.ofb.svc"))
+# The transmitter's organisationId when none is configured (the PKI's otherwise, decision 54).
+DEFAULT_ORGANISATION = str(uuid.uuid5(uuid.NAMESPACE_DNS, "transmitter.ofb.svc"))
+# The base URL of the Payments API's links (their pattern wants a dotted host).
+LINK_BASE = "https://transmitter.ofb.svc"
 
 
 class ApiError(Exception):
@@ -101,17 +111,25 @@ def api_of(path: str) -> str | None:
         return "consents"
     if path.startswith(ACCOUNTS):
         return "accounts"
+    if path.startswith(PAYMENTS):
+        return "payments"
     return None
 
 
 def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
                clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc),
                limits: str | None = None, verifier: Verifier | None = None,
-               seed_client: str | None = None) -> FastAPI:
+               seed_client: str | None = None, signer: jws.Signer | None = None,
+               directory: jws.Directory | None = None, settlement: timedelta = timedelta(seconds=2),
+               audiences: tuple[str, ...] = ()) -> FastAPI:
     """`limits`: TRANSMITTER_LIMITS, JSON raising some limits above the minimums (limits.py).
     `verifier`: checks the tokens of requests through the gateway (security.py); without one,
     those requests are refused. `seed_client`: the client the seeded consents belong to (the
-    walk's, TRANSMITTER_SEED_CLIENT)."""
+    walk's, TRANSMITTER_SEED_CLIENT). `signer` and `directory`: the transmitter's signing key
+    and the organisations' public keys of the Payments API (jws.py; without a signer one is made
+    on the spot, without a directory no request verifies). `settlement`: the step of the
+    payments' settlement (payments.py). `audiences`: base URLs a payment request's `aud` may
+    name besides the host it reached (the receiver's view of the transmitter)."""
     started = clock()
     data = ds.build(seed, started.date(), customers, companies)
     store = ConsentStore()
@@ -121,6 +139,9 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
     app = FastAPI(title="Synthetic Open Finance transmitter", docs_url=None, redoc_url=None, openapi_url=None)
     counters = Limits(configured(limits))
     app.state.dataset, app.state.store, app.state.limits = data, store, counters
+    signer = signer or jws.Signer.generate(DEFAULT_ORGANISATION, "transmitter-msg")
+    payment_store = PaymentStore(data, step=settlement)
+    app.state.payments, app.state.signer = payment_store, signer
 
     # --- plumbing -------------------------------------------------------------------------
 
@@ -607,14 +628,20 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
         logged in, which must be the consent's (the walk sends none). A business consent is
         approved by a representative of the company (none sent: the one who created it); once
         AUTHORISED, another representative's approval adds to its approvals."""
-        consent = store.get(consent_id, clock())
-        if consent is None:
-            return JSONResponse({"error": "unknown consent"}, status_code=404)
         body = await request.body()
         try:
             cpf = json.loads(body).get("cpf") if body else None
         except (ValueError, AttributeError):
             return JSONResponse({"error": "body must be a JSON object"}, status_code=400)
+        payment_consent = payment_store.consent(consent_id, clock())
+        if payment_consent is not None:
+            problem = payment_store.authorise(payment_consent, cpf, clock())
+            if problem is not None:
+                return JSONResponse({"error": problem}, status_code=409)
+            return {"consentId": consent_id, "status": payment_consent.status}
+        consent = store.get(consent_id, clock())
+        if consent is None:
+            return JSONResponse({"error": "unknown consent"}, status_code=404)
         company = data.company(consent.cnpj)
         if consent.cnpj is None and cpf is not None and cpf != consent.cpf:
             return JSONResponse({"error": "the customer is not the consent's"}, status_code=403)
@@ -638,6 +665,8 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
         return {
             "seed": data.seed,
             "today": data.today.isoformat(),
+            "ispb": ds.ISPB,
+            "organisationId": signer.organisation_id,
             "customers": [{
                 "cpf": c.cpf,
                 "consents": [k for k, v in store.consents.items() if v.cpf == c.cpf and k.startswith("urn:transmitter:seed-")],
@@ -651,6 +680,20 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
                 "accounts": [{"accountId": a.account_id, "approvals": a.approvals} for a in data.accounts_of(c.cnpj)],
             } for c in data.companies],
         }
+
+    def origin(request: Request) -> str:
+        """The caller's organisation: its certificate's through the gateway, else the stand-in."""
+        if via_gateway(request):
+            try:
+                return organisation_of(certificate(request.headers.get(CERT_HEADER)))
+            except Refused:
+                raise ApiError(401, "NAO_AUTORIZADO", "Não autorizado", "Certificado do cliente ausente.") from None
+        return request.headers.get(ORIGIN_HEADER) or DEFAULT_RECEIVER
+
+    payments_api.register(app, payments_api.Context(
+        store=payment_store, signer=signer, directory=directory or jws.Directory(), replays=jws.Replays(),
+        clock=clock, link_base=LINK_BASE, audiences=audiences, error=ApiError, interaction_id=interaction_id,
+        require_bearer=require_bearer, fapi_caller=fapi_caller, headers=headers, origin=origin))
 
     instance = str(uuid.uuid4())
 

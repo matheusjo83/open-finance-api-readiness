@@ -86,7 +86,22 @@ rules and their gate), as items 13, 19 and 20 were. What follows is the scope as
 each depends on and the questions its design must answer. Suggested order: 21 to 24.
 
 - [ ] **21. Payments (Pix)**: a second API family, likely a major version, since it adds signed
-  messages to the walk as item 19 added the real flows.
+  messages to the walk as item 19 added the real flows. Designed on 2026-11-28 (decision 54), for
+  v3.0.0: Payments 5.0.0, Pix immediate and single scheduled, a settlement that debits the Accounts
+  data, every message signed, business customers with multiple approvers.
+  - [x] Stage 1: the transmitter ([transmitter.md](transmitter.md#payments)): Payments 5.0.0 pinned
+    and linted (no 429 declared: a warning of its own rule); the seven operations with signed
+    messages (400 `BAD_SIGNATURE`, 403 `INVALID_CLIENT`, the jti once) and idempotency; the consent
+    (5 minutes to approve, 60 to consume, the debtor account chosen at the approval, its
+    rejections) and the payment (`RCVD`, `ACCP` or `RJCT`, `ACSC` with a `PIX` debit in the
+    account; `SCHD` and its cancellation); `PARTIALLY_ACCEPTED` for multiple approvers; the PKI's
+    signing key of the transmitter and the Directory's stand-in; the realm's `payments` scope.
+    The walk is unchanged.
+  - [ ] Stage 2: the walk's payments, the contract validator's signature rule and the JWT
+    messages against the schemas, the proxy's classes at rate 0; the payments endpoints in the
+    operational requirements and the telemetry.
+  - [ ] Stage 3: the business rules, the classes on, the report gated, the campaigns.
+  - [ ] Stage 4: the suite's payments flavour in the local security campaign, security variants.
   - Scope: the Payments API (payment consent and Pix initiation), pinned from the portal, in the
     transmitter with its status lifecycle; signed request and response bodies (JWS, as FAPI-BR
     asks for payments) and the idempotency key.

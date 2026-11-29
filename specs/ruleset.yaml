@@ -1,6 +1,6 @@
 # Spectral ruleset for the pinned Open Finance Brasil specifications.
 # spectral:oas covers OpenAPI correctness; the ofb-* rules check conventions that every
-# operation of the pinned Consents and Accounts specs follows. make lint-specs fails on errors;
+# operation of the pinned Consents, Accounts and Payments specs follows. make lint-specs fails on errors;
 # warnings are reported and the known ones are listed in docs/spec-findings.md.
 # Every ofb-* rule must fire on fixtures/defective.yml (scripts/check-ruleset.py).
 extends: [["spectral:oas", recommended]]
@@ -100,7 +100,19 @@ rules:
       functionOptions:
         schema:
           type: object
-          required: ["400", "401", "403", "404", "405", "406", "429", "500", "504", "529"]
+          required: ["400", "401", "403", "404", "405", "406", "500", "504", "529"]
+
+  ofb-traffic-limit-status:
+    description: Every operation declares the 429 of the traffic limits (Manual de APIs, 5.1).
+    message: "{{error}}"
+    severity: error
+    given: "$.paths[*][get,put,post,delete,patch].responses"
+    then:
+      function: schema
+      functionOptions:
+        schema:
+          type: object
+          required: ["429"]
 
   ofb-server-url:
     description: Server URLs follow https://<host>/open-banking/<api>/v<major>.
@@ -111,3 +123,9 @@ rules:
       function: pattern
       functionOptions:
         match: "^https://[^/]+/open-banking/[a-z-]+/v[0-9]+$"
+
+# Payments 5.0.0 declares no 429 on any operation (docs/spec-findings.md): reported, not failed.
+overrides:
+  - files: ["upstream/payments-5.0.0.yml"]
+    rules:
+      ofb-traffic-limit-status: warn

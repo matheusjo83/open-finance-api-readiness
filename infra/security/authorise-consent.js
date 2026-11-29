@@ -3,6 +3,8 @@
  * a customer's access token for consent:<id>, the customer has logged in and accepted the grant
  * screen, so the consent is approved at the transmitter (its stand-in
  * POST /mock/consents/<id>/authorise), with the customer's CPF, which must be the consent's.
+ * The same call approves a payment consent (decision 54): the transmitter tells them by id; for
+ * a company with multiple approvers each representative's token adds an approval.
  * The approval belongs to the transmitter in Open Finance; without a Java extension of ours this
  * is where Keycloak can make it (decision 49). Client credentials tokens are left alone. Packed
  * into a provider jar by `security_tools render`; adds no claim.

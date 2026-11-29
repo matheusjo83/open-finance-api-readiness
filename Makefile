@@ -44,7 +44,15 @@ CONSENTS_VERSION := 3.3.1
 CONSENTS_SHA256 := 11aefe3b7a87e4ad8c0dcaf32b118a9b7f2b873bbbf171786ada6605809aa223
 ACCOUNTS_VERSION := 2.4.2
 ACCOUNTS_SHA256 := 0b5b92e11a932019497f285e49ecef57bc8c3a61664a172fabe9b2324e9d8e1f
-SPECS := specs/upstream/consents-$(CONSENTS_VERSION).yml specs/upstream/accounts-$(ACCOUNTS_VERSION).yml
+# Payments (Pix) 5.0.0 is not in that repository, which stops at 4.0.0: it comes from the
+# all-services-repo, the source of the portal's own download (same bytes, decision 54).
+PAYMENTS_COMMIT := a703a91dd848ae3018655c2c54c793d77e833109
+PAYMENTS_VERSION := 5.0.0
+PAYMENTS_URL := https://raw.githubusercontent.com/OpenBanking-Brasil/all-services-repo/$(PAYMENTS_COMMIT)/api_payment_initiation_-_open_finance_brasil/$(PAYMENTS_VERSION).yaml
+PAYMENTS_SHA256 := 1ee893b757443bbc704ccd8ecee3bbff053bf6933c736c2bf14e25abfd2f9622
+# The APIs with operational requirements (specs/operational); payments join them in item 21's stage 2.
+REQUIREMENT_SPECS := specs/upstream/consents-$(CONSENTS_VERSION).yml specs/upstream/accounts-$(ACCOUNTS_VERSION).yml
+SPECS := $(REQUIREMENT_SPECS) specs/upstream/payments-$(PAYMENTS_VERSION).yml
 
 # The PCM's API (Plataforma de Coleta de Métricas), the file the portal links as Telemetria v3.9.3.
 # Its info.version is always 1.0.0, so the commit names it. Not linted: not one of the APIs under test.
@@ -121,6 +129,9 @@ specs/upstream/consents-$(CONSENTS_VERSION).yml: Makefile
 specs/upstream/accounts-$(ACCOUNTS_VERSION).yml: Makefile
 	$(call fetch_spec,$(SPECS_URL)/accounts/$(ACCOUNTS_VERSION).yml,$(ACCOUNTS_SHA256))
 
+specs/upstream/payments-$(PAYMENTS_VERSION).yml: Makefile
+	$(call fetch_spec,$(PAYMENTS_URL),$(PAYMENTS_SHA256))
+
 $(PCM_SPEC): Makefile
 	$(call fetch_spec,$(PCM_URL),$(PCM_SHA256))
 
@@ -144,7 +155,7 @@ $(OIDF_DIR)/test_plan_parser.py: Makefile
 # every check must also notice a copy broken on purpose. Runs in the validator's environment (PyYAML).
 check-requirements: $(BIN)/uv specs
 	cd services/validator && uv run --locked python -I ../../scripts/check-requirements.py \
-	  ../../specs/operational/requirements.json $(SPECS:%=../../%)
+	  ../../specs/operational/requirements.json $(REQUIREMENT_SPECS:%=../../%)
 
 # Every transmitter response, happy and error paths, validated against the pinned specs.
 transmitter-test: $(BIN)/uv specs
@@ -251,15 +262,18 @@ auth-deploy: cluster security-render transmitter-deploy
 	kubectl -n ofb create secret generic transmitter-security --dry-run=client -o yaml \
 	  --from-file=ca.pem=$(SECURITY_DIR)/pki/ca.pem --from-file=transmitter.pem=$(SECURITY_DIR)/pki/transmitter.pem \
 	  --from-file=transmitter.key=$(SECURITY_DIR)/pki/transmitter.key \
-	  --from-file=transmitter.jwks.json=$(SECURITY_DIR)/pki/transmitter.jwks.json | kubectl apply -f -
+	  --from-file=transmitter.jwks.json=$(SECURITY_DIR)/pki/transmitter.jwks.json \
+	  --from-file=transmitter-signing.jwks.json=$(SECURITY_DIR)/pki/transmitter-signing.jwks.json \
+	  --from-file=directory.json=$(SECURITY_DIR)/pki/directory.json | kubectl apply -f -
 	kubectl -n ofb create secret generic walker-security --dry-run=client -o yaml \
 	  --from-file=ca.pem=$(SECURITY_DIR)/pki/ca.pem --from-file=walker.pem=$(SECURITY_DIR)/pki/walker.pem \
+	  --from-file=directory.json=$(SECURITY_DIR)/pki/directory.json \
 	  --from-file=walker.key=$(SECURITY_DIR)/pki/walker.key --from-file=walker.jwks.json=$(SECURITY_DIR)/pki/walker.jwks.json \
 	  --from-file=keycloak-admin-password=$(SECURITY_DIR)/keycloak-admin-password \
 	  --from-file=walker-user-password=$(SECURITY_DIR)/walker-user-password | kubectl apply -f -
 	kubectl -n ofb set env deployment/transmitter TRANSMITTER_DEFECTS="$$(cat $(SECURITY_DIR)/transmitter-defects)"
 	kubectl -n ofb patch deployment transmitter -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":\
-	{\"ofar/security-id\":\"$$(cat $(SECURITY_DIR)/pki/ca.pem $(SECURITY_DIR)/pki/transmitter.* | sha256sum | cut -c1-12)\"}}}}}"
+	{\"ofar/security-id\":\"$$(cat $(SECURITY_DIR)/pki/ca.pem $(SECURITY_DIR)/pki/transmitter* $(SECURITY_DIR)/pki/directory.json | sha256sum | cut -c1-12)\"}}}}}"
 	sed "s|ofar/config-id: .*|ofar/config-id: \"$(config_id)\"|" infra/k8s/auth.yaml | kubectl apply -f -
 	kubectl -n security delete deployment/rs-stub service/rs-stub configmap/rs-stub-nginx secret/rs-stub-tls \
 	  --ignore-not-found

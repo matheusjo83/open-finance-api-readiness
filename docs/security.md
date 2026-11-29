@@ -46,7 +46,14 @@ platform job, for the walk), the suite in `infra/k8s/security.yaml`.
   organisation id (OU) and the software statement id (UID), as the Brazilian certificate
   standard does, and a signing (PS256) and an encryption (RSA-OAEP) key. The ids are stable
   (`uuid5`); the keys are made once and kept until `.cache/security/pki` is deleted. Real
-  certificates come from ICP-Brasil through the Directory; there is no Directory here.
+  certificates come from ICP-Brasil through the Directory; there is no Directory here. For the
+  Payments API's signed messages (decision 54), the transmitter also has an organisationId and
+  a signing key of its own (`transmitter-signing.jwks.json`), and `directory.json` stands for
+  the Directory's keys: each organisation's public signing key (the clients' `-sig`, the
+  transmitter's `transmitter-msg`), in the Secrets of the transmitter and of the walk. A kept PKI
+  without it is made again.
+- **Realm scopes**: `payments` among the product scopes, the scope of the Payments API's
+  client_credentials tokens and, with `consent:<id>`, of the customer's token for a payment.
 - **Realm** (`realm.py`): adapted from the Open Finance Brasil realm of Keycloak's OAuth SIG
   (keycloak/kc-sig-fapi, Apache-2.0), which passes the suite's Brazil plan.
 - **Provider jar** (`providers.py`): the script mapper `infra/security/authorise-consent.js` and

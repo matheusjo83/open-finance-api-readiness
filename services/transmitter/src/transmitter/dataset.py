@@ -29,6 +29,8 @@ from decimal import Decimal
 CURRENCY = "BRL"
 BRAND_NAME = "Banco Sintetico"
 COMPE_CODE = "999"
+# The transmitter's ISPB in the Payments API (synthetic, like the COMPE code).
+ISPB = "99999999"
 
 CREDIT_TYPES = ["PIX", "TED", "TRANSFERENCIA_MESMA_INSTITUICAO", "DEPOSITO", "FOLHA_PAGAMENTO"]
 DEBIT_TYPES = ["PIX", "TED", "BOLETO", "CARTAO", "SAQUE", "CONVENIO_ARRECADACAO", "TARIFA_SERVICOS_AVULSOS"]

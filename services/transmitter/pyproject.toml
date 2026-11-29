@@ -1,7 +1,7 @@
 [project]
 name = "transmitter"
 version = "0.1.0"
-description = "Synthetic Open Finance Brasil transmitter: Consents 3.3.1 and Accounts 2.4.2 over a seeded dataset"
+description = "Synthetic Open Finance Brasil transmitter: Consents 3.3.1, Accounts 2.4.2 and Payments 5.0.0 over a seeded dataset"
 requires-python = ">=3.13,<3.14"
 dependencies = [
     "fastapi",

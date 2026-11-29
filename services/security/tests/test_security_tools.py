@@ -98,6 +98,23 @@ def test_a_signing_key_signs_and_verifies(built):
     pub.public_key().verify(priv.sign(b"x", pss, hashes.SHA256()), b"x", pss, hashes.SHA256())
 
 
+def test_the_directory_publishes_every_organisations_signing_key(built):
+    """The Directory's stand-in of the Payments API's signed messages (decision 54): the clients'
+    -sig keys and the transmitter's own, public only, by organisationId."""
+    out, manifest = built
+    directory = json.loads((out / "pki" / manifest["directory"]).read_text())
+    rs = manifest["resource_server"]
+    expected = {c["organisation_id"] for c in manifest["clients"].values()} | {rs["organisation_id"]}
+    assert set(directory) == expected
+    for entry in manifest["clients"].values():
+        assert directory[entry["organisation_id"]]["keys"] == [k for k in entry["public_jwks"]["keys"] if k["use"] == "sig"]
+    signing = json.loads((out / "pki" / rs["signing"]).read_text())
+    assert signing["organisation_id"] == rs["organisation_id"]
+    public = [{k: v for k, v in key.items() if k in ("kty", "kid", "use", "alg", "n", "e")} for key in signing["keys"]]
+    assert directory[rs["organisation_id"]]["keys"] == public and "d" in signing["keys"][0]
+    assert all("d" not in k for keys in directory.values() for k in keys["keys"])
+
+
 def test_the_pki_is_kept_when_rendered_again(built, tmp_path):
     out, manifest = built
     before = (out / "pki/client1.pem").read_bytes()

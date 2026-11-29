@@ -44,7 +44,7 @@ USERS = {"customer1": "customer1-password", "customer2": "customer2-password"}
 PRODUCT_SCOPES = ("accounts", "consents", "resources", "customers", "credit-cards-accounts",
                   "invoice-financings", "financings", "loans", "unarranged-accounts-overdraft",
                   "bank-fixed-incomes", "credit-fixed-incomes", "variable-incomes",
-                  "treasure-titles", "funds", "exchanges")
+                  "treasure-titles", "funds", "exchanges", "payments")
 # services/security/src/security_tools/realm.py -> the repository root.
 DEFAULT_SCOPES = Path(__file__).resolve().parents[4] / "infra/security/keycloak-default-scopes.json"
 # Keycloak 26.8.2's default user profile, exported, with `cpf` declared (decision 53).

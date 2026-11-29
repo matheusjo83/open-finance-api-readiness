@@ -40,6 +40,11 @@ spec:
             # The seeded consents belong to the walk's client (through the gateway a client sees
             # only its own consents).
             - { name: TRANSMITTER_SEED_CLIENT, value: ofar-walker }
+            # The Payments API (decision 54): the URLs a receiver calls it by, which a signed
+            # request names in `aud` (the suite's and the probes', the walk's door), and the step
+            # of the payments' settlement.
+            - { name: TRANSMITTER_PAYMENT_AUDIENCES, value: "https://gateway.security.svc,https://gateway.security.svc:8443" }
+            - { name: TRANSMITTER_SETTLEMENT_SECONDS, value: "2" }
             # The scheme of the self links from the gateway's X-Forwarded-Proto (uvicorn trusts only
             # 127.0.0.1 by default; the Service is in-cluster only).
             - { name: FORWARDED_ALLOW_IPS, value: "*" }

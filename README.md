@@ -123,7 +123,8 @@ values for the disposable local cluster only.
 
 ## Synthetic transmitter
 
-`services/transmitter` serves Consents 3.3.1 and Accounts 2.4.2 over a seeded synthetic dataset,
+`services/transmitter` serves Consents 3.3.1, Accounts 2.4.2 and Payments 5.0.0 (Pix, signed
+messages) over a seeded synthetic dataset,
 in the `ofb` namespace (`http://transmitter.ofb.svc`). `make up` deploys it. It judges the
 consents' permission groups and has business customers: companies whose representatives approve
 with a single or with multiple approvals.
