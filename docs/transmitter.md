@@ -1,7 +1,7 @@
 # Synthetic transmitter
 
 `services/transmitter` plays an Open Finance Brasil data transmitter (the institution that
-holds the customer's accounts) for Consents 3.3.1 and Accounts 2.4.2. It is the clean baseline:
+holds the customer's accounts) for Consents 3.3.1, Accounts 2.4.2 and Payments 5.0.0 (Pix). It is the clean baseline:
 the defect proxy (item 2b) sits in front of it and breaks responses on purpose, and the
 validators must tell the two apart. Decision 13 in [decisions.md](decisions.md) explains why it
 replaces openapi-mock.
@@ -21,10 +21,18 @@ replaces openapi-mock.
 | | `GET .../accounts/{accountId}/transactions` | implemented (12 months back, 12 ahead) |
 | | `GET .../accounts/{accountId}/transactions-current` | implemented (7 days back, D-6) |
 | | `GET .../accounts/{accountId}/overdraft-limits` | implemented (`{}` when the account has none) |
+| Payments 5.0.0 | `POST /open-banking/payments/v5/consents` | implemented (Pix immediate and single scheduled, MANU and DICT) |
+| | `GET .../consents/{consentId}` | implemented |
+| | `GET .../consents/{consentId}/pix/payments` | implemented (`startDate`, `endDate`) |
+| | `PATCH .../consents/{consentId}/pix/payments` | implemented (cancels the consent's scheduled payments) |
+| | `POST .../pix/payments` | implemented (one payment per consent) |
+| | `GET .../pix/payments/{paymentId}` | implemented |
+| | `PATCH .../pix/payments/{paymentId}` | implemented (cancellation of a scheduled payment) |
 
 Every response carries the caller's `x-fapi-interaction-id`; a missing or invalid one is a 400
 with a freshly generated id, as the specs require. Responses also carry `x-v` with the API
-version. Errors use the `errors[]` / `meta` envelope with `application/json; charset=utf-8`.
+version. Errors use the `errors[]` / `meta` envelope with `application/json; charset=utf-8`;
+the Payments API signs its messages instead ([Payments](#payments)).
 
 ## Mock-only stand-ins
 
@@ -41,7 +49,9 @@ stand-ins stay for the tests in process, the proxy's own calls and the limits' k
 | `POST /mock/consents/{consentId}/authorise` (optional body `{"cpf": ...}`: the customer's, 403 if not the consent's; for a business consent, a representative of the company, and another representative's approval of an `AUTHORISED` one adds to its approvals) | The customer authenticates and approves at the transmitter | Keycloak calls it as it issues a customer's token for `consent:<id>`; the walk calls it directly. |
 | `GET /mock/seed` | — | Lists the seeded customers and companies (representatives, approvers), consents and accounts so validators know what to call. |
 | `GET /healthz` | — | Readiness probe, with an id of the instance (a fresh pod tells itself apart). |
-| `x-mock-client-org-id` request header | The `organizationId` of the caller's certificate | The origin and receiver of the [limits](#limits); without it, the fixed receiver id the telemetry uses. |
+| `x-mock-client-org-id` request header | The `organizationId` of the caller's certificate | The origin and receiver of the [limits](#limits), and the organisation that signs a Payments request and receives the response; without it, the fixed receiver id the telemetry uses. |
+| `POST .../pix/payments` takes `Authorization: Bearer <consentId>` (the payment consent) | The customer's `authorization_code` token with `consent:<id>` | As for the accounts endpoints. |
+| `directory.json`: organisationId to its public signing keys | The Directory's JWKS of each organisation | Made by the PKI of `services/security`; no Directory in the cluster (decision 54). |
 
 A consent covers every account of its customer, or of its company for a business consent (no
 account selection at authorisation).
@@ -116,6 +126,69 @@ checked after the state (`ESTADO_CONSENTIMENTO_INVALIDO`) and before the date.
 The accounts endpoints answer only for an `AUTHORISED` consent (otherwise 401), with the
 permission the endpoint needs (otherwise 403), for accounts of the consent's customer or company
 (otherwise 404) and not pending approvals (otherwise 403 `STATUS_RESOURCE_PENDING_AUTHORISATION`).
+
+## Payments
+
+`transmitter/payments_api.py` serves the Payments API 5.0.0 (decision 54) over the state machines
+of `transmitter/payments.py`, whose docstring has every rule; the sources are the specification
+and the portal's pages of v5.0.0 ("Máquina de Estados", "Escopo", "Validação de informações no
+DICT") and the common ones ("[SV] Como Assinar o Payload", "[SV] Idempotência", "[SV]
+Assinatura de Mensagem vs Idempotência").
+
+**Signed messages** (`transmitter/jws.py`). Every request body and every successful or 422
+response is a JWS (`application/jwt`): PS256, `kid`, `typ` JWT, with the claims `aud`, `iss`,
+`jti` and `iat` around `data`. A request is signed by the caller's organisation (its
+certificate's OU through the gateway, else `x-mock-client-org-id`) for the URL it calls: the
+host it reached or one of `TRANSMITTER_PAYMENT_AUDIENCES` (the gateway's two doors). A signature
+that does not verify with a key of that organisation in the directory is a 400 `BAD_SIGNATURE`;
+claims that do not hold are a 403 `INVALID_CLIENT`: `iss` not the caller's, `aud` not the
+endpoint, `iat` more than 60 seconds off, `jti` not a version 4 UUID or used again by the client
+within 24 hours. The responses are signed by the transmitter's own key (`transmitter-msg`, of its
+organisationId) for the caller's organisation. The other errors are the JSON `ResponseError`.
+
+**Idempotency.** `x-idempotency-key` is required on the POSTs and PATCHes (400 without it). Per
+endpoint and client, for 24 hours: the same key with the same `data` gets the first answer again,
+with the resource as it is now; with other `data`, 422 `ERRO_IDEMPOTENCIA`. A consent keeps its
+key on the 201; a payment and a cancellation on the 201 or 200 and on the 422.
+
+**The consent.** `POST /consents` takes a client_credentials token with scope `payments`. It
+checks the message only, never the customer or the account (the specification's validations,
+1.1): the formats (422 `PARAMETRO_NAO_INFORMADO` or `PARAMETRO_INVALIDO`), the instrument (QR
+codes, `INIC` and the automatic ones are 422 `FORMA_PAGAMENTO_INVALIDA`, and so is any schedule
+but `single`), `proxy` with `DICT` and only then (`DETALHE_PAGAMENTO_INVALIDO`), the date (today
+in Brasília for an immediate payment, tomorrow to 730 days for a scheduled one,
+`DATA_PAGAMENTO_INVALIDA`) and `purpose` (`PROPOSITO_INVALIDO`). It is created
+`AWAITING_AUTHORISATION` for 5 minutes, then `REJECTED` `TEMPO_EXPIRADO_AUTORIZACAO`.
+
+The customer's approval (the mock authorise, as Keycloak's mapper calls it for `consent:<id>`)
+chooses the debtor account: the one the consent names, else the customer's (or company's) first
+checking account. It is then `AUTHORISED` for 60 minutes (`REJECTED` `TEMPO_EXPIRADO_CONSUMO`
+past them); another customer's approval rejects it `AUTENTICACAO_DIVERGENTE`, a debtor account not
+the holder's `CONTA_NAO_PERMITE_PAGAMENTO`, the creditor's own account
+`CONTAS_ORIGEM_DESTINO_IGUAIS`. A company with multiple approvers: the first representative's
+approval makes it `PARTIALLY_ACCEPTED`, the second's `AUTHORISED`; the approvals must be in by
+23:59 Brasília of the payment's day (of the day before for a scheduled one), else `REJECTED`
+`NAO_INFORMADO`.
+
+**The payment.** `POST /pix/payments` takes the customer's token for the consent. Under a
+`PARTIALLY_ACCEPTED` consent it is 422 `CONSENTIMENTO_PENDENTE_AUTORIZACAO`, the consent left as
+it was; under any other state but `AUTHORISED`, `CONSENTIMENTO_INVALIDO`. Its amount, currency,
+instrument, creditor account and `proxy` must be the consent's (`PAGAMENTO_DIVERGENTE_CONSENTIMENTO`),
+and the date in its `endToEndId` the payment's (`PARAMETRO_INVALIDO`). A 201 or one of these
+422s consumes the consent (`CONSUMED`).
+
+It is settled by the clock in steps of `TRANSMITTER_SETTLEMENT_SECONDS` (2 by default): `RCVD`
+on creation; a step later `ACCP` if the debtor account's available balance, less the payments it
+has accepted and not settled, covers it, else `RJCT` `SALDO_INSUFICIENTE`; another step later
+`ACSC`, when a `TRANSACAO_EFETIVADA` `PIX` debit is added to the account, with the creditor as
+the counterparty (`partie*`). The Accounts API then shows the payment: the balance is lower by its
+amount and the debit is among the transactions, so the dataset's invariants still hold. A
+scheduled payment is `SCHD` a step after creation and is settled the same way on its date; until
+22:00 Brasília of the day before, `PATCH /pix/payments/{id}` (or the consent's PATCH, for all of
+them) cancels it: `CANC`, `CANCELADO_AGENDAMENTO`. A payment in any other state cannot be
+cancelled (422 `PAGAMENTO_NAO_PERMITE_CANCELAMENTO`). The queries and the cancellations take a
+client_credentials token with `payments`; through the gateway a client sees only the payment
+consents it created (403).
 
 ## Limits
 
@@ -196,6 +269,16 @@ fail, so the harness is known to catch an out-of-spec response.
 `tests/test_consent_rules.py` checks the permission groups (each code, the order, what is
 granted, the conformance suite's own request), the companies, the pending accounts until a second
 approval and the business renewals.
+
+`tests/test_payments.py` checks the Payments API: the signatures and each claim, the jti used
+once, idempotency, every refusal of a consent, the consent's expirations and approvals, the
+settlement into the account's balance and transactions, the rejection for balance, the divergent
+payment, the cancellations and the business customers with multiple approvers.
+`tests/test_payments_gateway.py` runs the flow through the gateway: the certificate's
+organisation signs, the scopes, a client's own consents only. The client of the tests signs the
+requests and verifies the responses' signature, `iss` and `aud` before validating their messages
+against the specification, read with `application/jwt` as JSON (openapi-core does not decode
+JWTs).
 
 `tests/test_limits.py` checks the limits: the table against the requirements, the minute, the
 month and its turn at midnight in Brasília, what is not counted, and the overrides.

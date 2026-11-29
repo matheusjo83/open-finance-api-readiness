@@ -1,8 +1,10 @@
 # Specification findings
 
 What `make lint-specs` reports on the pinned official specifications
-(commit `9116cf0` of [OpenBanking-Brasil/openapi](https://github.com/OpenBanking-Brasil/openapi)).
-Errors fail the lint; the warnings below are known and accepted.
+(Consents and Accounts: commit `9116cf0` of [OpenBanking-Brasil/openapi](https://github.com/OpenBanking-Brasil/openapi);
+Payments: commit `a703a91` of [OpenBanking-Brasil/all-services-repo](https://github.com/OpenBanking-Brasil/all-services-repo),
+the file the portal links for download, same bytes). Errors fail the lint; the warnings below
+are known and accepted.
 
 ## Consents 3.3.1
 
@@ -44,3 +46,28 @@ declared in `components.securitySchemes`. The `OAuth2Security` flow declares onl
 listed as a fixed scope; `openid` is an OpenID Connect scope that `openIdConnect` schemes do not
 enumerate. The warnings reflect a limit of OpenAPI 3.0 more than a defect in the API, and are
 kept visible rather than silenced in the ruleset.
+
+## Payments 5.0.0
+
+7 warnings, `ofb-traffic-limit-status`: no operation declares a 429, while every operation of
+Consents and Accounts does and the Manual de APIs (IN 615, 5.1) applies the traffic limits to
+every API. A 429 still validates, against the `default` response. The rule is an error for the
+other specs and a warning for this file only (an override in `specs/ruleset.yaml`), so the
+finding stays visible without failing the lint.
+
+The other `ofb-*` rules pass: the bodies are `application/jwt` (signed messages), and the
+conventions are checked on the decoded messages by the transmitter's tests (and, from item 21's
+stage 2, by the contract validator).
+
+Found by the transmitter's tests against the schemas (decision 54):
+
+- **`Schedule` requires `additionalInformation`** (a free text for the approver) next to its
+  `oneOf`, so every schedule needs it, the `single` one too, although the description says a
+  single payment "must use exclusively the object `single`". The transmitter follows the schema:
+  a scheduled consent without it is a 422 `PARAMETRO_NAO_INFORMADO`.
+- **The items of `GET /consents/{consentId}/pix/payments`** require eleven fields
+  (`localInstrument`, `payment`, `creditorAccount`, `cnpjInitiator`, `debtorAccount` among them)
+  but declare the properties of only four (`paymentId`, `endToEndId`, `status`,
+  `statusUpdateDateTime`). The transmitter sends all eleven; a strict rule for undeclared fields
+  would have to treat the seven as declared.
+
