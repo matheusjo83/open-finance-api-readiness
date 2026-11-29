@@ -3,7 +3,8 @@
 A snapshot of `make campaign SEEDS=3 CUSTOMERS=50 COMPANIES=15 REPORT_NAME=reference-20261128`,
 taken on 2026-11-28. It covers three runs, defect seeds 1 to 3, with the default rates, 50
 synthetic customers and 15 companies (5 with a single approval, 10 with multiple approvers).
-The numbers hold for that day only ([report.md](report.md#campaigns-and-reproducibility)). How
+The numbers hold for that day only ([report.md](report.md#campaigns-and-reproducibility)).
+The campaign's log is not in git: it is in the [v2.1.0 evidence](https://github.com/matheusjo83/open-finance-api-readiness/releases/tag/v2.1.0), with the report. How
 to read them: [report.md](report.md). The earlier snapshots (v1.0.0 of 2026-11-18, v1.1.0 of
 2026-11-19, v1.2.0 of 2026-11-23, v1.3.0 of 2026-11-24) are in the history of this file. The
 focused campaign of the same day is in [focused-report.md](focused-report.md).

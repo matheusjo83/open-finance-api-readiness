@@ -49,13 +49,13 @@ into `reports/`. CI uploads it as the `reports` artifact.
 
 ## Results
 
-The reference campaign of 2026-11-24 had 3 defect seeds and 50 synthetic customers, 10,182
-exchanges in all ([docs/detection-report.md](docs/detection-report.md)):
+The reference campaign of 2026-11-28 had 3 defect seeds, 50 synthetic customers and 15
+companies, 11,150 exchanges in all ([docs/detection-report.md](docs/detection-report.md)):
 
 | Layer | Precision | Recall (strict) | Recall (conditional) | Defects |
 |---|---|---|---|---|
-| Contract | 100 % [100–100] | 100 % [100–100] | 100 % | 1,592 |
-| Business | 100 % [100–100] | 98.0 % [97–99] | 100 % | 1,018 (20 inconclusive) |
+| Contract | 100 % [100–100] | 100 % [100–100] | 100 % | 1,889 |
+| Business | 100 % [100–100] | 97.2 % [96–98] | 100 % | 969 (27 inconclusive) |
 
 Intervals: 95 % Wilson. Two contract defects pass plain schema validation:
 
@@ -63,13 +63,15 @@ Intervals: 95 % Wilson. Two contract defects pass plain schema validation:
 - a missing `x-fapi-interaction-id` on Consents and on Accounts errors: only the echo rule finds
   it.
 
-An inconclusive business check is one whose input the contract layer left out: both reads of a
-consent (10 of 661 `consent-not-enforced`), part of an account's history (3 of 44
-`inconsistent-balance`), or the response to the last renewal (5 of 38 for the two renewal
-classes).
+An inconclusive business check is one without the evidence it needs, mostly because the contract
+layer left it out: both reads of a consent (8 of 453 `consent-not-enforced`), a usable history
+of the account (7 of 47 `inconsistent-balance`), the response to the last renewal (8 of 33 for
+the two renewal classes), or the consent's last accounts list (2 of 34 `pending-resource-served`).
+The five classes of the consent rules (permission groups, business customers with multiple
+approvers, decision 53) were found every time they were conclusive.
 
 A focused campaign the same day, with the contract defects off and the business defects
-boosted, measures each business rule on 38 to 464 cases: precision and conditional recall stay
+boosted, measures each business rule on 11 to 499 cases: precision and conditional recall stay
 at 100 % ([docs/focused-report.md](docs/focused-report.md)). Its mix is artificial, so it
 complements the reference figures above and does not replace them.
 
@@ -122,7 +124,9 @@ values for the disposable local cluster only.
 ## Synthetic transmitter
 
 `services/transmitter` serves Consents 3.3.1 and Accounts 2.4.2 over a seeded synthetic dataset,
-in the `ofb` namespace (`http://transmitter.ofb.svc`). `make up` deploys it.
+in the `ofb` namespace (`http://transmitter.ofb.svc`). `make up` deploys it. It judges the
+consents' permission groups and has business customers: companies whose representatives approve
+with a single or with multiple approvals.
 
 ```bash
 make transmitter-test    # every response, happy and error paths, validated against the specs
@@ -134,8 +138,8 @@ mock-only stand-ins (token, authorisation).
 
 ## Defect proxy
 
-`services/proxy` (`http://proxy.ofb.svc`) forwards to the transmitter and injects one of 10
-catalogued defects (4 contract, 6 business) into a share of the responses, chosen
+`services/proxy` (`http://proxy.ofb.svc`) forwards to the transmitter and injects one of 15
+catalogued defects (4 contract, 11 business) into a share of the responses, chosen
 deterministically from a seed and the request. Every exchange gets a label (ground truth) in
 `s3://lakehouse/labels/run=<run_id>/`. `make up` deploys it.
 
@@ -248,7 +252,8 @@ variants and the detection report.
 `jobs/business` is a PySpark job (SparkApplication) over one validation run. It reads the
 validator's exchange log and contract results through S3A and leaves out what the contract layer
 failed. It applies one rule per business defect class: balance against transactions,
-pagination, consent enforcement and booking window. It writes bronze, silver and gold Iceberg
+pagination, consent enforcement, booking window, the renewals and the consent rules (the
+permission groups by a reading of its own, the accounts listed, multiple approvals). It writes bronze, silver and gold Iceberg
 tables in `lake.ofb`, partitioned by run.
 
 ```bash
