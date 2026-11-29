@@ -1,5 +1,9 @@
 """The pinned specifications: openapi-core for validation, the raw document for the strict rule
-(which needs the response schema of an operation, with the local $refs resolved)."""
+(which needs the response schema of an operation, with the local $refs resolved).
+
+The Payments API's bodies are signed JWTs (`application/jwt`): its document is read with that
+media type as `application/json`, so the schema rules validate the decoded message
+(signatures.py), and each operation keeps the statuses the original declares as signed."""
 
 from __future__ import annotations
 
@@ -16,7 +20,9 @@ from openapi_core import OpenAPI
 SPEC_FILES = {
     "/open-banking/consents/v3": "consents-3.3.1.yml",
     "/open-banking/accounts/v2": "accounts-2.4.2.yml",
+    "/open-banking/payments/v5": "payments-5.0.0.yml",
 }
+JWT = "application/jwt"
 METHODS = {"get", "put", "post", "delete", "patch", "head", "options"}
 
 
@@ -26,6 +32,7 @@ class Operation:
     method: str
     template: str  # e.g. /accounts/{accountId}
     raw: dict[str, Any]
+    signed: frozenset[str] = frozenset()  # the response statuses declared as application/jwt
 
 
 @dataclass
@@ -40,7 +47,8 @@ class Spec:
     @classmethod
     def load(cls, path: Path, prefix: str) -> Spec:
         with open(path, encoding="utf-8-sig") as f:  # the Consents file starts with a BOM
-            raw = yaml.safe_load(f)
+            original = yaml.safe_load(f)
+        raw = as_json(original)
         server = urlsplit(raw["servers"][0]["url"])
         if server.path.rstrip("/") != prefix:
             raise ValueError(f"{path}: server path {server.path} is not {prefix}")
@@ -50,8 +58,10 @@ class Spec:
             pattern = re.compile("^" + re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(template)) + "$")
             for method, op in item.items():
                 if method in METHODS:
+                    signed = frozenset(status for status, response in original["paths"][template][method]["responses"].items()
+                                       if JWT in _resolve(original, response).get("content", {}))
                     spec.operations.append((pattern, Operation(op.get("operationId", f"{method} {template}"),
-                                                               method.upper(), template, op)))
+                                                               method.upper(), template, op, signed)))
         return spec
 
     def operation(self, method: str, path: str) -> Operation | None:
@@ -81,6 +91,24 @@ class Spec:
         chosen = content.get(media) or next(
             (v for k, v in content.items() if k.split(";")[0].strip().lower() == media), None)
         return None if chosen is None or "schema" not in chosen else self.resolve(chosen["schema"])
+
+
+def as_json(node: Any) -> Any:
+    """The document with application/jwt bodies read as JSON (their decoded messages)."""
+    if isinstance(node, dict):
+        return {("application/json" if k == JWT else k): as_json(v) for k, v in node.items()}
+    if isinstance(node, list):
+        return [as_json(v) for v in node]
+    return node
+
+
+def _resolve(raw: dict, node: Any) -> Any:
+    while isinstance(node, dict) and "$ref" in node:
+        target = raw
+        for part in node["$ref"][2:].split("/"):
+            target = target[part]
+        node = target
+    return node
 
 
 def load_specs(directory: Path) -> list[Spec]:

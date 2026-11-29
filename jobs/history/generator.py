@@ -64,8 +64,12 @@ class Endpoint:
 
 
 def endpoints(requirements: dict) -> list[Endpoint]:
+    """The endpoints of the measured APIs (Payments is declared, not measured yet: decision 54)."""
     out = []
+    measured = requirements["endpoints"]["measured"]
     for name, api in requirements["endpoints"]["apis"].items():
+        if name not in measured:
+            continue
         for op, values in api["operations"].items():
             method, path = op.split(" ", 1)
             out.append(Endpoint(name.split("-")[0], method, api["base_path"] + path, values["p95_ms"]))

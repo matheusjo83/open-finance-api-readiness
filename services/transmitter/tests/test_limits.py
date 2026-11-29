@@ -16,9 +16,13 @@ from .conftest import REPO, START
 
 def test_minimums_agree_with_the_requirements():
     req = json.loads((REPO / "specs" / "operational" / "requirements.json").read_text())
+    # The measured APIs: the transmitter applies no limit to Payments (none in the portal's table).
+    measured = req["endpoints"]["measured"]
     pinned = {op: (v["tpm_min"], v["monthly_calls_min"])
-              for api in req["endpoints"]["apis"].values() for op, v in api["operations"].items()}
+              for name, api in req["endpoints"]["apis"].items() if name in measured for op, v in api["operations"].items()}
     assert MINIMUMS == pinned
+    payments = req["endpoints"]["apis"]["payments-5.0.0"]["operations"]
+    assert {(v["tpm_min"], v["monthly_calls_min"]) for v in payments.values()} == {(None, None)}
     bands = req["frequency_classes"]["alta_tpm_by_active_consents"]
     for band in bands:
         assert alta_tpm(band["up_to"]) == band["tpm_min"]

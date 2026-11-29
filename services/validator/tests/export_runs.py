@@ -16,14 +16,12 @@ from starlette.testclient import TestClient
 
 from contract_validator.results import MemoryStore
 from contract_validator.validate import run
-from contract_validator.walk import Walker
 from defect_proxy.app import create_app as create_proxy
 from defect_proxy.labels import LabelSink
 from defect_proxy.labels import MemoryStore as LabelStore
 from defect_proxy.selection import parse_rates
-from transmitter.app import create_app as create_transmitter
 
-from .conftest import NOW, SPECS, load_specs, only, zero_rates
+from .conftest import SPECS, load_specs, make_transmitter, make_walker, NOW, only, signing_for, zero_rates
 
 BUSINESS = ["inconsistent-balance", "broken-pagination", "consent-not-enforced", "transaction-outside-window",
             "broken-extension-history", "extension-not-reflected", "permission-rule-ignored", "wrong-permission-error",
@@ -32,13 +30,14 @@ SCENARIOS = {"clean": zero_rates(), "default": parse_rates(None), **{d: only(d) 
 
 
 def export(directory: Path, name: str, rates: dict[str, float], specs) -> dict:
-    transmitter = create_transmitter(seed=42, customers=5, clock=lambda: NOW)
+    signing = signing_for(name)
+    transmitter = make_transmitter(signing)
     labels = LabelStore()
     proxy = create_proxy(httpx2.ASGITransport(app=transmitter), seed=42, rates=rates,
                          sink=LabelSink(labels, run_id=name), flush_seconds=3600)
     store = MemoryStore()
     with TestClient(proxy) as client:
-        summary = run(client, specs, store, walker=Walker(client, today=lambda: NOW.date()))
+        summary = run(client, specs, store, walker=make_walker(client, signing))
         client.post("/_proxy/flush")
     for key, body in {**store.objects, **labels.objects}.items():
         path = directory / key

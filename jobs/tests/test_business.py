@@ -195,3 +195,24 @@ def test_our_reading_of_the_groups(spark, asked, business, codes, grant):
     assert row["codes"] == sorted(codes)
     if grant is not None:
         assert sorted(row["grant"]) == sorted(grant)
+
+
+def test_balances_after_the_payments_are_checked_on_their_side(runs):
+    """A settled Pix lowers the account during the walk (decision 55): the balances read after
+    the payments are checked against a history read after them too, and pass; those before, against
+    one read before."""
+    from pyspark.sql import functions as F
+
+    run = runs("clean")
+    start = run.tables["exchanges"].where(F.col("path").startswith("/open-banking/payments/")).agg(F.min("seq")).first()[0]
+    assert start is not None, "the walk made no payment"
+    seq_of = {r["interaction_id"]: r["seq"] for r in run.tables["balances"].select("interaction_id", "seq").collect()}
+    checks = [c for c in run.checks if c["rule"] == "balance.matches-transactions"]
+    after = [c for c in checks if seq_of[c["interaction_id"]] >= start]
+    assert len(after) >= 5 and all(c["outcome"] == "pass" for c in after)
+    assert all(c["outcome"] == "pass" for c in checks)
+    # The settled accounts' balances differ before and after: one history could not serve both.
+    amounts = {}
+    for r in run.tables["balances"].collect():
+        amounts.setdefault(r["account_id"], set()).add(str(r["available_amount"]))
+    assert sum(1 for values in amounts.values() if len(values) == 2) == 5

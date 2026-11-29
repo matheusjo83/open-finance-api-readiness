@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from .caller import CERT_HEADER, origin
-from .catalogue import ACCOUNTS, CONSENTS, route_of
+from .catalogue import ACCOUNTS, CONSENTS, PAYMENTS, reported_route_of
 from .labels import LabelSink
 from .limits import ORIGIN_HEADER
 
@@ -35,7 +35,16 @@ ENDPOINTS = {
     "consents.delete": f"{CONSENTS}/consents/{{consentId}}",
     "consents.extend": f"{CONSENTS}/consents/{{consentId}}/extends",
     "consents.extensions": f"{CONSENTS}/consents/{{consentId}}/extensions",
+    "payments.consents.create": f"{PAYMENTS}/consents",
+    "payments.consents.read": f"{PAYMENTS}/consents/{{consentId}}",
+    "payments.consents.payments": f"{PAYMENTS}/consents/{{consentId}}/pix/payments",
+    "payments.consents.cancel": f"{PAYMENTS}/consents/{{consentId}}/pix/payments",
+    "payments.create": f"{PAYMENTS}/pix/payments",
+    "payments.read": f"{PAYMENTS}/pix/payments/{{paymentId}}",
+    "payments.cancel": f"{PAYMENTS}/pix/payments/{{paymentId}}",
 }
+# POST /consents of both APIs: the server reports whether the customer could go on.
+CONSENT_CREATIONS = {"consents.create", "payments.consents.create"}
 UUID = re.compile(r"^[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 
 
@@ -71,7 +80,7 @@ def server_report(route: str, method: str, status: int, interaction_id: str | No
         "role": "SERVER", "endpoint": ENDPOINTS[route], "httpMethod": method, "statusCode": status,
         "timestamp": utc_ms(started), "processTimespan": whole_ms(seconds),
         "clientOrgId": client_org_id or parties.client_org_id, "serverOrgId": parties.server_org_id,
-        "additionalInfo": {"dropReason": drop_reason(status)} if route == "consents.create" else {},
+        "additionalInfo": {"dropReason": drop_reason(status)} if route in CONSENT_CREATIONS else {},
     }
     if interaction_id and UUID.match(interaction_id):
         report["fapiInteractionId"] = interaction_id
@@ -85,11 +94,17 @@ def _header(headers: list[tuple[bytes, bytes]], name: bytes) -> str | None:
 class TelemetryMiddleware:
     """Times every exchange on a known route and buffers its report in the sink."""
 
-    def __init__(self, app, sink: LabelSink, parties: Parties) -> None:
-        self.app, self.sink, self.parties = app, sink, parties
+    def __init__(self, app, sink: LabelSink, parties: Parties, current: dict | None = None) -> None:
+        """`current`: where the app puts the parties once it knows the transmitter's
+        organisationId (GET /mock/seed); `parties` until then."""
+        self.app, self.sink, self._parties, self.current = app, sink, parties, current if current is not None else {}
+
+    @property
+    def parties(self) -> Parties:
+        return self.current.get("parties", self._parties)
 
     async def __call__(self, scope, receive, send) -> None:
-        route = route_of(scope["method"], scope["path"]) if scope["type"] == "http" else None
+        route = reported_route_of(scope["method"], scope["path"]) if scope["type"] == "http" else None
         if route is None:
             await self.app(scope, receive, send)
             return

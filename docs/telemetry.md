@@ -63,6 +63,30 @@ id when it is missing). The history keeps the fixed ids.
 | `status`, `rejectedBy`, `rejectionReasonCode` | client | `GET /consents/{consentId}` | 2xx; the last two for a `REJECTED` consent |
 | `dropReason` | server | `POST /consents` | always: `NONE` for a 201 (nothing checks credentials here), `NO_CREDENTIAL` for 4xx, `CREDENTIAL_UNAVAILABLE` for 5xx |
 
+Payments follow "Iniciação de Pagamentos - Regras de Obrigatoriedade (additionalInfo)" (portal
+1621622796, version 25 of 2026-11-17), with the fields of the decoded messages; what a
+payment's report needs from its consent (the payment type, the instrument) comes from the run's
+earlier exchanges:
+
+| Field | Operations | When |
+|---|---|---|
+| `tokenId` | all | 2xx |
+| `errorCodes` | all | 4xx and 5xx but 408: the first error's code |
+| `authorisationFlowIntent`, `personType`, `paymentType`, `localInstrument` | `POST /consents` | always (`HYBRID_FLOW`; the type by `purpose`, else by the date or the schedule) |
+| `companyProfileInfo`, `naturezaJuridica`, `porteEmpresa` | `POST /consents` | a business consent: synthetic, `2062` and `03` |
+| `consentId`, `status` | `POST /consents`, `GET /consents/{consentId}` | 2xx (the GET's consent always) |
+| `paymentSchedule` | `POST /consents` | 201 of a scheduled consent: the schedule as JSON |
+| `rejectionReasonCode`, `rejectionReasonDetail` | `GET` of a consent or a payment | a `REJECTED` consent, an `RJCT` payment |
+| `authorisationFlow`, `consentId` | the payments | always (`HYBRID_FLOW`) |
+| `paymentType` | `POST /pix/payments`, `PATCH /pix/payments/{paymentId}` | always |
+| `paymentList` | `POST /pix/payments` | 201: each payment's id, consent, status and its time, the rejection (empty) |
+| `cancellationReason`, `cancelledFrom` | `GET`, `PATCH /pix/payments/{paymentId}` | a `CANC` payment |
+
+The server reports `dropReason` on the `POST /consents` of both APIs. The server's
+`serverOrgId` is the transmitter's organisationId as `GET /mock/seed` lists it (the PKI's in the
+cluster), on both sides. The payment status reports (`/report-api/v1/payments/status`) and the
+portal's checks between them and these are left for an item of their own (the backlog).
+
 No token, account or customer identifier leaves in a report: the consent id is the PCM's own
 field, and the token goes only as its hash.
 
@@ -78,6 +102,7 @@ pages disagree on some domains; the reports follow the pages, which are newer
 | `rejectedBy` | `INICIADORA`, `USUARIO`, `DETENTORA` | `USER`, `ASPSP`, `TPP` |
 | `dropReason` (server) | `'NO_CREDENTIAL, NONE'` as one value, no `CREDENTIAL_UNAVAILABLE` | five values |
 | `authorisationFlowIntent` | `CIBA_FLOW` | `CIBA` |
+| `companyProfileInfo` | the member `naturezaJurídica` | `naturezaJuridica`, without the accent |
 | `companyProfileInfo` | `naturezaJurídica` | `naturezaJuridica` |
 
 The tests validate every report of a walk against the file and accept only the first two

@@ -6,8 +6,8 @@ customer's approval, and the run's receiver in `x-mock-client-org-id`.
 
 `Keycloak`: the real flows of FAPI-BR v2.2.0 against the transmitter's authorisation server,
 over mTLS with the walk's certificate (the receiver is its organisation):
-- client credentials with private_key_jwt (PS256), scope `consents`;
-- per consent, the customer's authorisation: a signed request object pushed (PAR) with PKCE,
+- client credentials with private_key_jwt (PS256), scope `consents` (or `payments`);
+- per consent, the customer's authorisation (scope `accounts`, or `payments` for a payment consent): a signed request object pushed (PAR) with PKCE,
   the authorisation endpoint with the request_uri, the customer's login and the grant screen
   (scripted, as the suite's browser does), the code of the hybrid response (`code id_token`)
   exchanged with the code verifier, and both id_tokens decrypted (RSA-OAEP, A256GCM) and checked
@@ -16,6 +16,10 @@ over mTLS with the walk's certificate (the receiver is its organisation):
 - tokens kept per consent until 30 s before they expire, then refreshed.
 Each seeded customer, and each representative of a seeded company, is a user of the realm,
 created from GET /mock/seed with Keycloak's admin API before the walk.
+
+Both give the walk its signer of the Payments API's messages and the Directory's stand-in
+(signatures.py): the stand-in only when the tests hand them in; Keycloak's from the Secret (the
+walk's `-sig` key, of its certificate's organisation, and directory.json).
 """
 
 from __future__ import annotations
@@ -42,6 +46,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import NameOID
 
+from .signatures import Signer, load_directory
 from .telemetry import run_receiver
 
 # The client credentials tokens of the stand-in path: the transmitter accepts any bearer there.
@@ -56,8 +61,11 @@ class AuthError(RuntimeError):
 
 
 class StandIn:
-    def __init__(self, client) -> None:
+    def __init__(self, client, signing_key: dict | None = None, directory: dict | None = None) -> None:
+        """`signing_key`: a private JWK of the run's receiver (the tests'), `directory`:
+        organisationId -> public JWKS; without them the walk makes no payment."""
         self.client, self.origin = client, None
+        self.signing_key, self.directory_ = signing_key, directory or {}
 
     # A token for a consent nobody approved: the stand-in hands one out (the consent id).
     tokens_for_unapproved = True
@@ -72,13 +80,21 @@ class StandIn:
     def prepare(self, seed: dict) -> None:
         pass
 
-    def client_token(self, renewed: bool = False) -> str:
+    def signer(self) -> Signer | None:
+        if self.signing_key is None or self.origin is None:
+            return None
+        return Signer.from_jwk(self.origin, self.signing_key)
+
+    def directory_of(self) -> dict:
+        return self.directory_
+
+    def client_token(self, renewed: bool = False, scope: str = "consents") -> str:
         return CLIENT_TOKEN_RENEWED if renewed else CLIENT_TOKEN
 
-    def consent_token(self, consent: str, cpf: str) -> str:
+    def consent_token(self, consent: str, cpf: str, product: str = "accounts") -> str:
         return consent
 
-    def authorise(self, consent: str, cpf: str) -> None:
+    def authorise(self, consent: str, cpf: str, product: str = "accounts") -> None:
         """The customer's approval (a business consent's: the representative's)."""
         self.client.request("POST", f"/mock/consents/{consent}/authorise", headers={"content-type": "application/json"},
                             content=json.dumps({"cpf": cpf}).encode())
@@ -162,7 +178,7 @@ class Keycloak:
     _endpoints: dict[str, str] = field(default_factory=dict)
     _keys: dict[str, Any] = field(default_factory=dict)
     _grants: dict[str, Grant] = field(default_factory=dict)
-    _client_grant: Grant | None = None
+    _client_grants: dict[str, Grant] = field(default_factory=dict)
     logins: int = 0
 
     # --- plumbing ------------------------------------------------------------------------
@@ -234,6 +250,13 @@ class Keycloak:
     def headers(self) -> dict[str, str]:
         return {}
 
+    def signer(self) -> Signer:
+        entry = next(k for k in json.loads((self.directory / "walker.jwks.json").read_text())["keys"] if k["use"] == "sig")
+        return Signer.from_jwk(self.receiver(""), entry)
+
+    def directory_of(self) -> dict:
+        return load_directory(self.directory / "directory.json")
+
     def username(self, cpf: str) -> str:
         return f"customer-{cpf}"
 
@@ -255,28 +278,29 @@ class Keycloak:
             if response.status_code not in (201, 409):
                 raise AuthError(f"user {cpf}: {response.status_code} {response.text[:200]}")
 
-    def client_token(self, renewed: bool = False) -> str:
-        grant = self._client_grant
+    def client_token(self, renewed: bool = False, scope: str = "consents") -> str:
+        grant = self._client_grants.get(scope)
         if renewed or grant is None or grant.expires - time.time() < 30:
-            body = self.token_request({"grant_type": "client_credentials", "scope": "consents"})
-            grant = self._client_grant = Grant(body["access_token"], time.time() + body["expires_in"], None)
+            body = self.token_request({"grant_type": "client_credentials", "scope": scope})
+            grant = self._client_grants[scope] = Grant(body["access_token"], time.time() + body["expires_in"], None)
         return grant.access
 
-    def consent_token(self, consent: str, cpf: str) -> str:
+    def consent_token(self, consent: str, cpf: str, product: str = "accounts") -> str:
         grant = self._grants.get(consent)
         if grant is not None and grant.expires - time.time() < 30 and grant.refresh:
             body = self.token_request({"grant_type": "refresh_token", "refresh_token": grant.refresh})
             grant = self._grants[consent] = Grant(body["access_token"], time.time() + body["expires_in"],
                                                   body.get("refresh_token", grant.refresh))
         if grant is None or grant.expires - time.time() < 30:
-            self.authorise(consent, cpf)
+            self.authorise(consent, cpf, product)
             grant = self._grants[consent]
         return grant.access
 
-    def authorise(self, consent: str, cpf: str) -> None:
-        """The customer's authorisation of `consent`: PAR, login, grant, code for tokens."""
+    def authorise(self, consent: str, cpf: str, product: str = "accounts") -> None:
+        """The customer's authorisation of `consent`: PAR, login, grant, code for tokens.
+        `product`: the scope beside consent:<id>, `accounts` or `payments`."""
         verifier, state, nonce = secrets.token_urlsafe(48), secrets.token_urlsafe(16), secrets.token_urlsafe(16)
-        scope = f"openid accounts consent:{consent}"
+        scope = f"openid {product} consent:{consent}"
         kid, key = self.jwk("sig")
         now = int(time.time())
         request_object = jwt.encode({

@@ -97,9 +97,21 @@ each depends on and the questions its design must answer. Suggested order: 21 to
     account; `SCHD` and its cancellation); `PARTIALLY_ACCEPTED` for multiple approvers; the PKI's
     signing key of the transmitter and the Directory's stand-in; the realm's `payments` scope.
     The walk is unchanged.
-  - [ ] Stage 2: the walk's payments, the contract validator's signature rule and the JWT
-    messages against the schemas, the proxy's classes at rate 0; the payments endpoints in the
-    operational requirements and the telemetry.
+  - [x] Stage 2a: the walk's payments with the real flows ([validator.md](validator.md#the-walk):
+    a settled Pix per customer, read again in the Accounts API under a new consent; the catalogue
+    once: the consent's refusals, the repeat and the conflict of a key, a divergent payment, one
+    beyond the balance, a scheduled one cancelled, a company's two approvals); the contract rules
+    `signature.present`, `signature.valid` and `signature.claims`, the messages against the
+    schemas, the decoded messages in the exchange log; the payments' PCM reports on both sides
+    (the portal's additionalInfo, the transmitter's organisationId as `serverOrgId`); the
+    payments in the operational requirements, declared and checked, not measured
+    (`endpoints.measured`); the balance rule pairs a balance with its own consent's history
+    first (decision 55).
+  - [ ] Stage 2b: the proxy's eleven classes at rate 0, re-signed with the transmitter's key
+    (`bad-signature`, `wrong-claims`, `unsigned-response`; `idempotency-ignored`,
+    `idempotency-conflict-accepted`, `payment-diverges-accepted`, `consent-not-consumed`,
+    `status-regression`, `cancellation-wrongly-accepted`, `settlement-not-reflected`,
+    `pending-approval-paid`).
   - [ ] Stage 3: the business rules, the classes on, the report gated, the campaigns.
   - [ ] Stage 4: the suite's payments flavour in the local security campaign, security variants.
   - Scope: the Payments API (payment consent and Pix initiation), pinned from the portal, in the
@@ -115,6 +127,11 @@ each depends on and the questions its design must answer. Suggested order: 21 to
   - Questions: which version of the API and which Pix products (immediate only, or scheduled and
     automatic too); whether the walk settles payments against a simulated SPI or stops at
     acceptance.
+- [ ] **Payment status reports** (after item 21; decision 55): the server's reports of the
+  payments' final states (`/report-api/v1/payments/status`: ACSC, RJCT, CANC, SCHD), the
+  portal's checks between them and the payments' reports ("Comportamento e Qualidade Pagamentos x
+  Estados de Pagamento", 2084667493), and the payments measured by the history and the
+  operational job (`endpoints.measured`).
 - [ ] **22. Several institutions**: the receiver against many transmitters.
   - Scope: N transmitters, each an organisation with its own certificates, dataset and defect
     seed; a Directory stand-in (participants, their endpoints and keys) that the walk reads

@@ -3,27 +3,62 @@ and the validator walking through the proxy, its results in memory too."""
 
 from __future__ import annotations
 
+import json
 import os
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import httpx2
 import pytest
 from starlette.testclient import TestClient
 
+import jwt
+from contract_validator.auth import StandIn
 from contract_validator.results import MemoryStore
 from contract_validator.spec import load_specs
+from contract_validator.telemetry import run_receiver
 from contract_validator.validate import run
 from contract_validator.walk import Walker
 from defect_proxy.app import create_app as create_proxy
 from defect_proxy.catalogue import CATALOGUE
 from defect_proxy.labels import LabelSink
 from defect_proxy.labels import MemoryStore as LabelStore
+from transmitter import jws
 from transmitter.app import create_app as create_transmitter
 
 REPO = Path(__file__).resolve().parents[3]
 SPECS = Path(os.environ.get("SPECS_DIR", REPO / "specs" / "upstream"))
 NOW = datetime(2026, 11, 16, 12, 0, 0, tzinfo=timezone.utc)
+RUN_ID = "test-run"
+
+
+def signing_for(run_id: str) -> dict:
+    """The keys of the Payments API's messages: the transmitter's and the run's receiver's (the
+    stand-in's organisation of the run), with the directories each side checks against."""
+    transmitter = jws.Signer.generate(str(uuid.uuid5(uuid.NAMESPACE_DNS, "transmitter.test")), "transmitter-msg")
+    receiver = jws.Signer.generate(run_receiver(run_id), "receiver-sig")
+    private = {**json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(receiver.key)), "kid": receiver.kid, "use": "sig", "alg": "PS256"}
+    return {"transmitter": transmitter, "receiver_jwk": private,
+            "transmitter_directory": jws.Directory.from_jwks({receiver.organisation_id: receiver.public_jwks()}),
+            "receiver_directory": {transmitter.organisation_id: transmitter.public_jwks()}}
+
+
+@pytest.fixture(scope="session")
+def signing() -> dict:
+    return signing_for(RUN_ID)
+
+
+def make_transmitter(signing: dict, **kwargs):
+    """The transmitter in process: the clock stands still, so payments settle at once."""
+    return create_transmitter(seed=42, customers=5, clock=lambda: NOW, signer=signing["transmitter"],
+                              directory=signing["transmitter_directory"], settlement=timedelta(0),
+                              audiences=("http://testserver",), **kwargs)
+
+
+def make_walker(client, signing: dict, **kwargs) -> Walker:
+    auth = StandIn(client, signing["receiver_jwk"], signing["receiver_directory"])
+    return Walker(client, today=lambda: NOW.date(), auth=auth, clock=lambda: NOW, poll_seconds=0, **kwargs)
 
 
 @pytest.fixture(scope="session")
@@ -57,20 +92,20 @@ class Run:
 
 
 @pytest.fixture
-def validate(specs):
+def validate(specs, signing):
     """validate(rates, seed=42) -> Run, over a fresh transmitter and proxy."""
     opened = []
 
     def make(rates: dict[str, float], seed: int = 42) -> Run:
-        transmitter = create_transmitter(seed=42, customers=5, clock=lambda: NOW)
+        transmitter = make_transmitter(signing)
         labels = LabelStore()
         proxy = create_proxy(httpx2.ASGITransport(app=transmitter), seed=seed, rates=rates,
-                             sink=LabelSink(labels, run_id="test-run"), flush_seconds=3600)
+                             sink=LabelSink(labels, run_id=RUN_ID), flush_seconds=3600)
         client = TestClient(proxy)
         client.__enter__()
         opened.append(client)
         store = MemoryStore()
-        summary = run(client, specs, store, walker=Walker(client, today=lambda: NOW.date()))
+        summary = run(client, specs, store, walker=make_walker(client, signing))
         client.post("/_proxy/flush")
         return Run(summary, store.records("contract/"), store.records("exchanges/"), labels.records(),
                    store.records("pcm/client/"), labels.records("pcm/server/"))

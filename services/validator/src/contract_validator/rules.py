@@ -5,7 +5,11 @@
 - interaction-id.echo: the x-fapi-interaction-id the client sent comes back in the response.
   Both specs say the transmitter must echo it; only Accounts marks the header as required.
 - strict.undeclared-field: a body field the response schema does not declare. No pinned schema
-  sets additionalProperties: false on a success body, so schema validation accepts it.
+  sets additionalProperties: false on a success body, so schema validation accepts it. A field
+  the schema requires counts as declared, even without a property for it (the listing of Payments
+  5.0.0 requires seven it does not declare: docs/spec-findings.md).
+- signature.present, signature.valid, signature.claims: the signed messages of the Payments API
+  (signatures.py); the schema rules then validate the message without its claims.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ from openapi_core.validation.response.exceptions import (
 from openapi_core.validation.schemas.exceptions import InvalidSchemaValue
 from werkzeug.datastructures import Headers, ImmutableMultiDict
 
+from .signatures import JWT, Messages
 from .spec import Operation, Spec
 
 ERROR, WARNING = "error", "warning"
@@ -37,6 +42,9 @@ RULES = {
     "schema.body": ERROR,
     "interaction-id.echo": ERROR,
     "strict.undeclared-field": WARNING,
+    "signature.present": ERROR,
+    "signature.valid": ERROR,
+    "signature.claims": ERROR,
 }
 
 
@@ -88,11 +96,13 @@ class _Request:
 
 
 class _Response:
-    def __init__(self, ex: Exchange) -> None:
+    def __init__(self, ex: Exchange, message: dict | None = None) -> None:
         self.status_code = ex.status
         self.headers = Headers(list(ex.headers.items()))
         self.content_type = ex.content_type
         self.data = ex.body or None
+        if message is not None:  # a signed message, as the specification is read (spec.py)
+            self.content_type, self.data = "application/json", json.dumps(message).encode()
 
 
 def _pointer(path) -> str:
@@ -127,8 +137,8 @@ def _schema_findings(errors) -> list[Finding]:
     return out
 
 
-def check_schema(spec: Spec, ex: Exchange) -> list[Finding]:
-    return _schema_findings(spec.openapi.iter_response_errors(_Request(spec, ex), _Response(ex)))
+def check_schema(spec: Spec, ex: Exchange, message: dict | None = None) -> list[Finding]:
+    return _schema_findings(spec.openapi.iter_response_errors(_Request(spec, ex), _Response(ex, message)))
 
 
 def check_interaction_id(ex: Exchange) -> list[Finding]:
@@ -150,9 +160,11 @@ def undeclared_fields(spec: Spec, schema: dict[str, Any], value: Any, pointer: s
     branches = [spec.resolve(s) for key in ("allOf", "oneOf", "anyOf") for s in schema.get(key, [])]
     if isinstance(value, dict):
         properties: dict[str, Any] = dict(schema.get("properties", {}))
+        required = set(schema.get("required", []))
         extra = schema.get("additionalProperties")
         for branch in branches:
             properties.update(branch.get("properties", {}))
+            required |= set(branch.get("required", []))
             extra = branch.get("additionalProperties", extra)
         if not properties:  # a free-form object, or not an object at all (schema.body reports that)
             return []
@@ -161,6 +173,8 @@ def undeclared_fields(spec: Spec, schema: dict[str, Any], value: Any, pointer: s
             here = f"{pointer}/{key.replace('~', '~0').replace('/', '~1')}"
             if key in properties:
                 out += undeclared_fields(spec, properties[key], member, here)
+            elif key in required:  # required without a property: declared, with any value
+                continue
             elif isinstance(extra, dict):
                 out += undeclared_fields(spec, extra, member, here)
             elif extra is None:
@@ -174,10 +188,10 @@ def undeclared_fields(spec: Spec, schema: dict[str, Any], value: Any, pointer: s
     return []
 
 
-def check_strict(spec: Spec, op: Operation | None, ex: Exchange, document: Any) -> list[Finding]:
+def check_strict(spec: Spec, op: Operation | None, ex: Exchange, document: Any, message: dict | None = None) -> list[Finding]:
     if op is None or document is None:
         return []
-    schema = spec.response_schema(op, ex.status, ex.content_type)
+    schema = spec.response_schema(op, ex.status, "application/json" if message is not None else ex.content_type)
     if schema is None:
         return []
     return [Finding("strict.undeclared-field", p, "not declared in the response schema")
@@ -193,7 +207,28 @@ def parse_json(ex: Exchange) -> Any:
         return None
 
 
-def check(spec: Spec, ex: Exchange) -> tuple[Operation | None, list[Finding]]:
+def check_signature(op: Operation | None, ex: Exchange, messages: Messages | None) -> tuple[list[Finding], dict | None, bool]:
+    """The signature rules on a response the specification declares as signed: the findings, the
+    message (without claims) and whether the body was a JWS at all."""
+    signed = op is not None and str(ex.status) in op.signed
+    is_jwt = ex.content_type.split(";")[0].strip().lower() == JWT
+    if not signed and not is_jwt:
+        return [], None, False
+    if not is_jwt:
+        return [Finding("signature.present", "content-type",
+                        f"a signed message ({JWT}) was expected, got {ex.content_type or 'no content type'}")], None, False
+    if messages is None:  # no keys to check with (never in the walk)
+        return [], None, True
+    result = messages.check(ex.body)
+    return [Finding(rule, "body", text) for rule, text in result.problems], result.message, True
+
+
+def check(spec: Spec, ex: Exchange, messages: Messages | None = None) -> tuple[Operation | None, list[Finding]]:
     op = spec.operation(ex.method, ex.path)
-    findings = check_schema(spec, ex) + check_interaction_id(ex) + check_strict(spec, op, ex, parse_json(ex))
+    signature, message, is_jwt = check_signature(op, ex, messages)
+    if is_jwt and message is None:  # not readable as a JWS: only the signature rule can say so
+        return op, signature + check_interaction_id(ex)
+    document = message if is_jwt else parse_json(ex)
+    findings = (check_schema(spec, ex, message) + check_interaction_id(ex) + check_strict(spec, op, ex, document, message)
+                + signature)
     return op, findings

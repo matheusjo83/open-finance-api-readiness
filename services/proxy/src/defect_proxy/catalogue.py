@@ -34,6 +34,18 @@ ROUTES = [
     ("GET", re.compile(rf"^{CONSENTS}/consents/[^/]+$"), "consents.read"),
     ("DELETE", re.compile(rf"^{CONSENTS}/consents/[^/]+$"), "consents.delete"),
 ]
+# The Payments API's operations (decision 54): reported to the PCM, but no defect is drawn on them
+# yet (item 21's stage 2b), so they are apart from ROUTES.
+PAYMENTS = "/open-banking/payments/v5"
+PAYMENT_ROUTES = [
+    ("POST", re.compile(rf"^{PAYMENTS}/consents$"), "payments.consents.create"),
+    ("GET", re.compile(rf"^{PAYMENTS}/consents/[^/]+/pix/payments$"), "payments.consents.payments"),
+    ("PATCH", re.compile(rf"^{PAYMENTS}/consents/[^/]+/pix/payments$"), "payments.consents.cancel"),
+    ("GET", re.compile(rf"^{PAYMENTS}/consents/[^/]+$"), "payments.consents.read"),
+    ("POST", re.compile(rf"^{PAYMENTS}/pix/payments$"), "payments.create"),
+    ("GET", re.compile(rf"^{PAYMENTS}/pix/payments/[^/]+$"), "payments.read"),
+    ("PATCH", re.compile(rf"^{PAYMENTS}/pix/payments/[^/]+$"), "payments.cancel"),
+]
 TRANSACTION_ROUTES = {"accounts.transactions", "accounts.transactions-current"}
 PAGINATED_ROUTES = {"accounts.list"} | TRANSACTION_ROUTES
 ACCOUNT_ROUTES = {name for _, _, name in ROUTES if name.startswith("accounts.")}
@@ -63,6 +75,12 @@ REQUIRED_FIELDS = {
 
 def route_of(method: str, path: str) -> str | None:
     return next((name for m, pattern, name in ROUTES if m == method and pattern.match(path)), None)
+
+
+def reported_route_of(method: str, path: str) -> str | None:
+    """The route a PCM report is made for: the defect routes and the Payments API's."""
+    return route_of(method, path) or next(
+        (name for m, pattern, name in PAYMENT_ROUTES if m == method and pattern.match(path)), None)
 
 
 @dataclass

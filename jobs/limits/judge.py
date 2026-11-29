@@ -58,7 +58,10 @@ def operations(req: dict) -> list[dict]:
     """The requirements' endpoints: method, a regex of the full path, the endpoint's name
     (`GET /accounts/{accountId}`) and its minimums."""
     out = []
-    for api in req["endpoints"]["apis"].values():
+    measured = req["endpoints"]["measured"]
+    for api_name, api in req["endpoints"]["apis"].items():
+        if api_name not in measured:
+            continue
         for name, values in api["operations"].items():
             method, template = name.split(" ", 1)
             pattern = re.sub(r"\\\{[^}]+\\\}", "[^/]+", re.escape(api["base_path"] + template))

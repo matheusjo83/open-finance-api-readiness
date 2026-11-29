@@ -44,8 +44,9 @@ def exchange(route: str, status: int = 200, page: int | None = None) -> Exchange
 
 def test_minimums_agree_with_the_requirements():
     req = json.loads((REPO / "specs" / "operational" / "requirements.json").read_text())
+    measured = req["endpoints"]["measured"]  # the limits proxy draws on these only
     pinned = {op: (v["tpm_min"], v["monthly_calls_min"])
-              for api in req["endpoints"]["apis"].values() for op, v in api["operations"].items()}
+              for name, api in req["endpoints"]["apis"].items() if name in measured for op, v in api["operations"].items()}
     methods = {name: method for method, _, name in ROUTES}
     ours = {f"{methods[r]} {ENDPOINTS[r].split('/v2', 1)[-1].split('/v3', 1)[-1]}": v for r, v in MINIMUMS.items()}
     assert ours == pinned
