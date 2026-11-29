@@ -11,10 +11,16 @@ EXPECTED_RULE = {
     "transaction-outside-window": "transactions.within-window",
     "broken-extension-history": "extensions.history-consistent",
     "extension-not-reflected": "consent.extension-reflected",
+    "permission-rule-ignored": "consent.permission-groups",
+    "wrong-permission-error": "consent.permission-groups",
+    "permissions-not-trimmed": "consent.permissions-granted",
+    "pending-resource-served": "accounts.listed",
+    "multiple-approval-ignored": "consent.renewal-approvals",
 }
 RULES = {"balance.matches-transactions", "pagination.duplicate-item", "pagination.missing-next",
          "pagination.total-records", "consent.enforced", "transactions.within-window",
-         "extensions.history-consistent", "consent.extension-reflected"}
+         "extensions.history-consistent", "consent.extension-reflected", "consent.permission-groups",
+         "consent.permissions-granted", "accounts.listed", "consent.renewal-approvals"}
 
 
 def findings(run):
@@ -25,7 +31,12 @@ def test_clean_run_has_no_findings(runs):
     run = runs("clean")
     assert findings(run) == []
     assert {c["rule"] for c in run.checks} == RULES
-    assert [c for c in run.checks if c["outcome"] == "inconclusive"] == []
+    # Only the renewals of the companies with a single approval: nothing in the walk tells a
+    # receiver that they have one, so a 201 there can be neither a pass nor a finding.
+    inconclusive = [c for c in run.checks if c["outcome"] == "inconclusive"]
+    assert {c["rule"] for c in inconclusive} == {"consent.renewal-approvals"}
+    single = [c for c in run.checks if c["rule"] == "consent.renewal-approvals"]
+    assert len(inconclusive) == len(single) == 1
     # Every rule was evaluated where it applies: balances, pages, accounts calls.
     by_rule = {}
     for c in run.checks:
@@ -151,3 +162,36 @@ def test_renewal_left_out_makes_the_extension_rules_inconclusive(runs):
     outcome = checks.where((F.col("interaction_id") == target["interaction_id"])
                            & (F.col("rule") == "consent.extension-reflected")).first()["outcome"]
     assert outcome == "inconclusive"
+
+
+BALANCES = ["ACCOUNTS_READ", "ACCOUNTS_BALANCES_READ", "RESOURCES_READ"]
+CARDS = ["CREDIT_CARDS_ACCOUNTS_READ", "CREDIT_CARDS_ACCOUNTS_LIMITS_READ", "RESOURCES_READ"]
+PF = ["CUSTOMERS_PERSONAL_IDENTIFICATIONS_READ", "RESOURCES_READ"]
+PJ = ["CUSTOMERS_BUSINESS_IDENTIFICATIONS_READ", "RESOURCES_READ"]
+INVESTMENTS = ["BANK_FIXED_INCOMES_READ", "CREDIT_FIXED_INCOMES_READ", "FUNDS_READ", "VARIABLE_INCOMES_READ",
+               "TREASURE_TITLES_READ", "RESOURCES_READ"]
+
+
+@pytest.mark.parametrize(("asked", "business", "codes", "grant"), [
+    (BALANCES, False, [], BALANCES),
+    (BALANCES + CARDS[:2], False, [], BALANCES),
+    (INVESTMENTS, False, [], INVESTMENTS),
+    (PJ + BALANCES[:2], True, [], PJ + BALANCES[:2]),
+    (["ACCOUNTS_READ", "RESOURCES_READ"], False, ["COMBINACAO_PERMISSOES_INCORRETA"], None),
+    (INVESTMENTS[1:], False, ["COMBINACAO_PERMISSOES_INCORRETA"], None),
+    (PF + PJ[:1], True, ["PERMISSAO_PF_PJ_EM_CONJUNTO", "PERMISSOES_PJ_INCORRETAS"], None),
+    (PJ, False, ["INFORMACOES_PJ_NAO_INFORMADAS"], None),
+    (CARDS, False, ["SEM_PERMISSOES_FUNCIONAIS_RESTANTES"], None),
+])
+def test_our_reading_of_the_groups(spark, asked, business, codes, grant):
+    """The job's own judge of a creation (rules.expected_creation), apart from the transmitter's."""
+    from pyspark.sql import functions as F
+
+    from rules import expected_creation
+
+    df = spark.createDataFrame([(asked, business)], "asked array<string>, business boolean")
+    expected_codes, expected_grant = expected_creation(F.col("asked"), F.col("business"))
+    row = df.select(F.array_sort(expected_codes).alias("codes"), expected_grant.alias("grant")).first()
+    assert row["codes"] == sorted(codes)
+    if grant is not None:
+        assert sorted(row["grant"]) == sorted(grant)

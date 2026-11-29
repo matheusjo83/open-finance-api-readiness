@@ -157,9 +157,9 @@ Each customer has one to three accounts (always one `CONTA_DEPOSITO_A_VISTA`). S
 
 The companies come from a random stream of their own, so the customers' dataset is the same with
 or without them. Each company has two representatives (people who are not personal customers,
-with valid CPFs) and two or three accounts held by its CNPJ. The first company has a single
-approval; the others have multiple approvers, and their accounts but the first need two
-approvals (`approvals` in `/mock/seed`).
+with valid CPFs) and two or three accounts held by its CNPJ. Every third company, the first
+among them, has a single approval; the others have multiple approvers, and their accounts but
+the first need two approvals (`approvals` in `/mock/seed`).
 
 | Consent | Company | State |
 |---|---|---|

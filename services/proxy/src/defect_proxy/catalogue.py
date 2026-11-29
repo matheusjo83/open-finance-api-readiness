@@ -502,23 +502,23 @@ CATALOGUE: list[Defect] = [
            _not_reflected_applies, _not_reflected, routes=frozenset({"consents.read"})),
     # The consent rules (decision 53): they apply only to responses the earlier walk never had
     # (a refusal of the groups, a trimmed grant, a pending account, a renewal refused for
-    # multiple approvers), so the draws of the earlier classes stay as they were. Off by default
-    # until the business rules that find them (backlog item 20, stage 3).
+    # multiple approvers), so the draws of the earlier classes stay as they were. Their rate is
+    # higher than the others': they apply to few exchanges of the walk.
     Defect("permission-rule-ignored", "business",
            "A consent request the permission groups refuse (422) is created instead.",
-           _group_refusal, _rule_ignored, default_rate=0.0, routes=frozenset({"consents.create"})),
+           _group_refusal, _rule_ignored, default_rate=0.2, routes=frozenset({"consents.create"})),
     Defect("wrong-permission-error", "business",
            "A refusal of the permission groups carries another code than the rule that applies.",
-           _group_refusal, _wrong_error, default_rate=0.0, routes=frozenset({"consents.create"})),
+           _group_refusal, _wrong_error, default_rate=0.2, routes=frozenset({"consents.create"})),
     Defect("permissions-not-trimmed", "business",
            "A created consent grants a product not offered, or drops a grouped product that must be kept.",
-           lambda ex: bool(_trim_variants(ex)), _not_trimmed, default_rate=0.0, routes=frozenset({"consents.create"})),
+           lambda ex: bool(_trim_variants(ex)), _not_trimmed, default_rate=0.2, routes=frozenset({"consents.create"})),
     Defect("pending-resource-served", "business",
            "An account still pending multiple approvals is served instead of a 403.",
-           _pending_applies, _pending_served, default_rate=0.0,
+           _pending_applies, _pending_served, default_rate=0.2,
            routes=frozenset({"accounts.detail", "accounts.balances"})),
     Defect("multiple-approval-ignored", "business",
            "The renewal of a consent with multiple approvers is done instead of a 422 DEPENDE_MULTIPLA_ALCADA.",
-           _approvals_applies, _approvals_ignored, default_rate=0.0, routes=frozenset({"consents.extend"})),
+           _approvals_applies, _approvals_ignored, default_rate=0.2, routes=frozenset({"consents.extend"})),
 ]
 BY_ID = {d.id: d for d in CATALOGUE}

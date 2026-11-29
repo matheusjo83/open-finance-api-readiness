@@ -192,8 +192,12 @@ def test_business(validate):
     def codes(e):
         return sorted(x["code"] for x in json.loads(e["response_body"])["errors"]) if e["status"] == 422 else []
     # The catalogue comes after every customer's creations, in its own order.
-    tail = creates[-(len(CREATION_CASES) + 2):]
-    catalogue, business = tail[:len(CREATION_CASES)], tail[len(CREATION_CASES):]
+    n, companies = len(CREATION_CASES), 3
+    tail = creates[-(companies * n + 2):]
+    # Once per company: the same answers each time on the clean transmitter.
+    rounds = [tail[i * n:(i + 1) * n] for i in range(companies)]
+    assert len({tuple((e["status"], tuple(codes(e))) for e in r) for r in rounds}) == 1
+    catalogue, business = rounds[0], tail[companies * n:]
     assert [(e["status"], codes(e)) for e in catalogue] == [
         (201, []), (201, []), (201, []), (201, []),
         (422, ["COMBINACAO_PERMISSOES_INCORRETA"]), (422, ["COMBINACAO_PERMISSOES_INCORRETA"]),

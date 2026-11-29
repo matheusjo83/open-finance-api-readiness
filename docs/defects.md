@@ -24,11 +24,11 @@ against the specification and break one of the transmitter's
 | `transaction-outside-window` | business | transactions with at least one item | One `transactionDateTime` moved 1 to 30 days before or after the requested window | 0.05 |
 | `broken-extension-history` | business | renewal histories with at least two renewals | One of: the list reversed (oldest first); a `previousExpirationDateTime` other than the oldest one's moved 1 to 30 days | 0.05 |
 | `extension-not-reflected` | business | consent reads of a renewed consent (the proxy asks the transmitter for its history) | `expirationDateTime` set back to the one before the last renewal | 0.05 |
-| `permission-rule-ignored` | business | consent creations refused (422) by a permission group or business-customer rule | Replaced by a 201 of a consent awaiting authorisation with the permissions asked for | 0 |
-| `wrong-permission-error` | business | the same refusals | One group code replaced by another one the request does not break (`other-code`) or by `ERRO_NAO_MAPEADO` (`unmapped`) | 0 |
-| `permissions-not-trimmed` | business | consent creations (201) | The permissions of a product not offered granted anyway (`kept-not-offered`: the credit cards asked for), or a grouped product removed (`dropped-grouped`: credit operations, investments, exchange) | 0 |
-| `pending-resource-served` | business | an account's detail or balances refused with 403 `STATUS_RESOURCE_PENDING_AUTHORISATION` | Replaced by a 200 with made-up data of the account | 0 |
-| `multiple-approval-ignored` | business | renewals refused with 422 `DEPENDE_MULTIPLA_ALCADA` | Replaced by a 201 of the consent (the transmitter's read) with the expiration asked for | 0 |
+| `permission-rule-ignored` | business | consent creations refused (422) by a permission group or business-customer rule | Replaced by a 201 of a consent awaiting authorisation with the permissions asked for | 0.2 |
+| `wrong-permission-error` | business | the same refusals | One group code replaced by another one the request does not break (`other-code`) or by `ERRO_NAO_MAPEADO` (`unmapped`) | 0.2 |
+| `permissions-not-trimmed` | business | consent creations (201) | The permissions of a product not offered granted anyway (`kept-not-offered`: the credit cards asked for), or a grouped product removed (`dropped-grouped`: credit operations, investments, exchange) | 0.2 |
+| `pending-resource-served` | business | an account's detail or balances refused with 403 `STATUS_RESOURCE_PENDING_AUTHORISATION` | Replaced by a 200 with made-up data of the account | 0.2 |
+| `multiple-approval-ignored` | business | renewals refused with 422 `DEPENDE_MULTIPLA_ALCADA` | Replaced by a 201 of the consent (the transmitter's read) with the expiration asked for | 0.2 |
 
 Two of the contract defects are not caught by validating against the schema alone, and the
 measurement should show it:
@@ -49,9 +49,12 @@ the other classes' bands of the draw, and so their decisions, as they were.
 The five classes of the consent rules (decision 53) come after them and apply only to responses
 the walk had none of before (a refusal of the groups, a trimmed grant, a pending account, a
 renewal refused for multiple approvers), so the earlier draws stay as they were too. Their
-default rate is 0 until the business rules that find them (backlog item 20, stage 3); the
-tests turn each on alone. They need the request's body (the permissions asked for) and, for the
-renewal, the consent as the transmitter has it, which the proxy reads on the stand-in path.
+rate is 0.2: they apply to few exchanges of the walk (a few dozen creations, the pending
+accounts, a renewal per company), and the rates of the classes that can apply to one route
+still add up to at most 1 (the balances: 0.2 of the contract classes, `inconsistent-balance`,
+`consent-not-enforced` and this, 0.95). They need the request's body (the permissions asked
+for) and, for the renewal, the consent as the transmitter has it, which the proxy reads on the
+stand-in path.
 
 ## Limit classes
 

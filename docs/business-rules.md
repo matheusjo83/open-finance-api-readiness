@@ -33,8 +33,12 @@ way, or is incomplete, the rule reports `inconclusive` instead of guessing.
 | `transactions.within-window` | each transactions page | a `transactionDateTime` falls outside `fromBookingDate..toBookingDate` | the query has no window |
 | `extensions.history-consistent` | each renewal history page with items | `requestDateTime` increases down the list, a `previousExpirationDateTime` is not the next renewal's `expirationDateTime`, or the newest renewal's `expirationDateTime` is not what the consent's last 201 renewal asked for | no finding, and that last renewal's response was left out by the contract layer |
 | `consent.extension-reflected` | each consent read after a 201 renewal of the consent | `expirationDateTime` is not what the last renewal asked for (the walk's own request body) | that renewal's response was left out by the contract layer: the renewal may not have taken effect |
+| `consent.permission-groups` | each consent creation (201 or 422, passed by the contract layer) whose permissions the groups refuse | not a 422, or its group codes are not exactly those the request breaks | — |
+| `consent.permissions-granted` | each such creation the groups accept | not a 201, or the permissions granted are not those asked for without the groups of products not offered | — |
+| `accounts.listed` | each 200 from an account's endpoint, under a consent that listed its accounts before | the account is not in that consent's last list | that list is not usable: not a 200 the contract layer passed, a page left out, incomplete or with a repeated item |
+| `consent.renewal-approvals` | each 201 renewal of a business consent (with `businessEntity`) | earlier in the walk an account of the consent was refused with 403 `STATUS_RESOURCE_PENDING_AUTHORISATION` (passed by the contract layer): a consent with multiple approvers cannot be renewed without a redirect | no such refusal: nothing a receiver sees tells a single approval from multiple approvers whose data were all approved |
 
-The four defect classes map to these rules:
+The defect classes map to these rules:
 
 - `inconsistent-balance`: `balance.matches-transactions`;
 - `broken-pagination`: `duplicate-item`, `missing-next` and `wrong-total` each map to their
@@ -42,7 +46,23 @@ The four defect classes map to these rules:
 - `consent-not-enforced`: `consent.enforced`;
 - `transaction-outside-window`: `transactions.within-window`;
 - `broken-extension-history`: `extensions.history-consistent`;
-- `extension-not-reflected`: `consent.extension-reflected`.
+- `extension-not-reflected`: `consent.extension-reflected`;
+- `permission-rule-ignored` and `wrong-permission-error`: `consent.permission-groups`;
+- `permissions-not-trimmed`: `consent.permissions-granted`;
+- `pending-resource-served`: `accounts.listed`, and `balance.matches-transactions` when the
+  account's history is read later (its made-up balance does not add up);
+- `multiple-approval-ignored`: `consent.renewal-approvals`.
+
+The consent rules (decision 53) judge the creations by our own reading of the permission
+groups: the table of the portal page "Orientações - [DC] Consentimento" (219480491, version 31)
+is written again in `rules.py` as Spark expressions, apart from the transmitter's code, so that
+a transmitter mistake and the rule cannot agree by construction. A request must be exactly a
+union of whole groups; PF and PJ registration permissions together, PJ ones without
+`businessEntity` and PF ones with it each have their code; what the transmitter does not offer
+among the products chosen one by one (credit cards) is left out of the grant, and nothing
+functional left is `SEM_PERMISSOES_FUNCIONAIS_RESTANTES`. Codes are compared as sets: the
+sources give no order between them. A clean run has one kind of inconclusive check by design:
+the renewal of a company with a single approval (`consent.renewal-approvals`).
 
 A *listing* is the set of pages of one request. Its pages share the walk, the consent, the path,
 the page size and the query apart from `page`. A listing is complete when it has pages 1..n and

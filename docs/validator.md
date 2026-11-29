@@ -35,7 +35,9 @@ A fixed sequence over `GET /mock/seed`, the same for every run:
   of creation requests (`CREATION_CASES` in `walk.py`: four valid ones, among them credit cards
   the transmitter does not offer, a grouped product and a business consent, and one per refusal
   of the groups: an incomplete group, an incomplete grouped product, PF and PJ together, PJ
-  without `businessEntity`, PF with it, cards alone). The consents created are left awaiting;
+  without `businessEntity`, PF with it, cards alone), once per company, the personal requests by
+  the customers in turn: the proxy counts the repeats, so each round is a draw of its own. The
+  consents created are left awaiting;
 - per company: its authorised consent read, then used by its first representative on the list
   and on every account's detail, balances and history in one page (403 for the accounts pending a second
   approval),
