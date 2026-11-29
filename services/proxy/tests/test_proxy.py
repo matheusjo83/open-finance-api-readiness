@@ -5,15 +5,21 @@ decisions are deterministic and the labels cover every exchange."""
 import uuid
 from decimal import Decimal
 
+import httpx2
 import pytest
 from openapi_core.validation.response.exceptions import DataValidationError, MissingRequiredHeader
 
+from starlette.testclient import TestClient
+from transmitter import jws
+from transmitter.app import create_app as create_transmitter
+
+from defect_proxy.app import create_app
 from defect_proxy.catalogue import ACCOUNTS, BY_ID, CATALOGUE, CONSENTS, Exchange
 from defect_proxy.labels import LabelSink, MemoryStore
 from defect_proxy.limits import LIMIT_CATALOGUE
 from defect_proxy.selection import choose, parse_rates
 
-from .conftest import validate, zero_rates
+from .conftest import NOW, Client, validate, zero_rates
 
 WINDOW = "fromBookingDate=2025-11-17&toBookingDate=2026-11-16"
 
@@ -258,3 +264,32 @@ def test_mock_endpoints_pass_through_unlabelled(make_proxy):
     proxy = make_proxy(parse_rates(None))
     assert proxy[0].client.get("/mock/seed").json()["seed"] == 42
     assert labels(proxy) == []
+
+
+def test_the_server_organisation_follows_the_transmitter_listing(transmitter):
+    """The transmitter changes organisation under a running proxy (make auth-deploy gives it the
+    PKI's key after make proxy-smoke): the next listing read through the proxy, the validator's
+    at the start of its walk, is the organisation of the server's reports from then on."""
+    target = {"app": transmitter}
+
+    async def switching(scope, receive, send):
+        await target["app"](scope, receive, send)
+
+    store = MemoryStore()
+    app = create_app(httpx2.ASGITransport(app=switching), seed=42, rates=zero_rates(),
+                     sink=LabelSink(store, run_id="test-run"), flush_seconds=3600)
+    with TestClient(app) as test_client:
+        client = Client(test_client)
+        before = client.get("/mock/seed").json()
+        client.get(f"/open-banking/consents/v3/consents/{before['customers'][0]['consents'][0]}",
+                   token=before["customers"][0]["consents"][0])
+        organisation = str(uuid.uuid4())
+        target["app"] = create_transmitter(seed=42, customers=5, clock=lambda: NOW,
+                                           signer=jws.Signer.generate(organisation, "transmitter-msg"))
+        after = client.get("/mock/seed").json()
+        assert after["organisationId"] == organisation != before["organisationId"]
+        client.get(f"/open-banking/consents/v3/consents/{after['customers'][0]['consents'][0]}",
+                   token=after["customers"][0]["consents"][0])
+        test_client.post("/_proxy/flush")
+    reports = [r["report"] for r in store.records("pcm/server/")]
+    assert [r["serverOrgId"] for r in reports] == [before["organisationId"], organisation]

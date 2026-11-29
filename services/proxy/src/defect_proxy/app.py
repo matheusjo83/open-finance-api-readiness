@@ -96,17 +96,22 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
 
     context = Context(substitute_token=substitute_token, extensions=extensions, consent=consent)
     # The server's organisation in the PCM reports: the transmitter's (GET /mock/seed), learnt
-    # at the first exchange, as the validator learns it from the same listing.
+    # at the first exchange and learnt again from every listing read through the proxy, the one
+    # the validator reads at the start of its walk. The transmitter can change organisation
+    # under a running proxy (make auth-deploy gives it the PKI's signing key).
     current: dict = {}
+
+    def learn_from(listing: Any) -> None:
+        organisation = listing.get("organisationId") if isinstance(listing, dict) else None
+        current["parties"] = dataclasses.replace(parties, server_org_id=organisation) if organisation else parties
 
     async def learn_parties() -> None:
         if "parties" in current:
             return
         try:
-            organisation = (await client.get("/mock/seed")).json().get("organisationId")
-        except (httpx2.HTTPError, ValueError, AttributeError):
-            organisation = None
-        current["parties"] = dataclasses.replace(parties, server_org_id=organisation) if organisation else parties
+            learn_from((await client.get("/mock/seed")).json())
+        except (httpx2.HTTPError, ValueError):
+            learn_from(None)
 
     async def forward(request: Request, body: bytes, authorization: str | None = None) -> httpx2.Response:
         headers = [(k, v) for k, v in request.headers.items() if k.lower() not in HOP_BY_HOP]
@@ -139,6 +144,8 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         body = await request.body()
         upstream_response = await forward(request, body)
         route = route_of(request.method, request.url.path)
+        if request.method == "GET" and request.url.path == "/mock/seed" and upstream_response.status_code == 200:
+            learn_from(parse(upstream_response))
         if not request.url.path.startswith("/open-banking/"):
             return Response(upstream_response.content, upstream_response.status_code, response_headers(upstream_response))
 
