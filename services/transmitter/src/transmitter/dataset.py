@@ -14,8 +14,8 @@ business-rule layer can rely on (docs/transmitter.md):
 
 Companies (business customers, decision 53) come after the people, from a random stream of their
 own, so adding them leaves every draw of the people's dataset as it was. Each has two
-representatives (people who are not personal customers) and accounts held by its CNPJ; a company
-with multiple approvers has its first account under a single approval and the others needing two
+representatives (people who are not personal customers) and accounts held by its CNPJ; every
+third company has a single approval, the others multiple approvers. A company with multiple approvers has its first account under a single approval and the others needing two
 (`approvals`), pending until a second representative approves.
 """
 
@@ -254,7 +254,8 @@ def _account(rng: random.Random, account_id: str, holder: str, type_: str, subty
 
 
 def _companies(seed: int, today: date, count: int, taken: set[str]) -> tuple[list[Company], list[Account]]:
-    """The first company has a single approval, the others multiple approvers."""
+    """Every third company, the first among them, has a single approval; the others multiple
+    approvers (1, 2, 2, 1, 2, 2, ...)."""
     rng = random.Random(f"companies-{seed}")
     companies, accounts = [], []
 
@@ -267,7 +268,7 @@ def _companies(seed: int, today: date, count: int, taken: set[str]) -> tuple[lis
 
     for index in range(count):
         company = Company(cnpj=fresh(cnpj), name=f"Empresa {index + 1}",
-                          representatives=(fresh(cpf), fresh(cpf)), approvers=1 if index == 0 else 2)
+                          representatives=(fresh(cpf), fresh(cpf)), approvers=1 if index % 3 == 0 else 2)
         companies.append(company)
         types = ["CONTA_DEPOSITO_A_VISTA", "CONTA_DEPOSITO_A_VISTA"] + (["CONTA_PAGAMENTO_PRE_PAGA"] if rng.random() < 0.5 else [])
         for n, type_ in enumerate(types):

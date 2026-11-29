@@ -26,7 +26,8 @@ from transmitter.app import create_app as create_transmitter
 from .conftest import NOW, SPECS, load_specs, only, zero_rates
 
 BUSINESS = ["inconsistent-balance", "broken-pagination", "consent-not-enforced", "transaction-outside-window",
-            "broken-extension-history", "extension-not-reflected"]
+            "broken-extension-history", "extension-not-reflected", "permission-rule-ignored", "wrong-permission-error",
+            "permissions-not-trimmed", "pending-resource-served", "multiple-approval-ignored"]
 SCENARIOS = {"clean": zero_rates(), "default": parse_rates(None), **{d: only(d) for d in BUSINESS}}
 
 

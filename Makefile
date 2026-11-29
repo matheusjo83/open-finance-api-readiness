@@ -448,19 +448,21 @@ limits-campaign:
 _limits:
 	$(call spark_app,limits,jobs/limits/sparkapp.yaml,-e 's|"RUN_ID"|"$(RUN_ID)"|' -e 's|arguments: \[|arguments: [$(LIMITS_ARGS)|')
 
-# A campaign: SEEDS runs (one per defect seed) with CUSTOMERS customers, validated, checked and
-# reported together as REPORT_NAME (scripts/campaign.sh). Restores the default settings at the end.
+# A campaign: SEEDS runs (one per defect seed) with CUSTOMERS customers and COMPANIES companies,
+# validated, checked and reported together as REPORT_NAME (scripts/campaign.sh). Restores the
+# default settings at the end.
 SEEDS ?= 3
 CUSTOMERS ?= 50
+COMPANIES ?= 15
 campaign:
-	scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),campaign-$$(date -u +%Y%m%d))"
+	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),campaign-$$(date -u +%Y%m%d))"
 
 # A focused campaign: the same, with the contract classes off and the business classes boosted
 # (FOCUSED_RATES), to measure each business rule on many cases. Reported apart from the
 # reference campaign: the mix is artificial (docs/report.md, decision 37).
-FOCUSED_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0.3, "broken-pagination": 0.25, "consent-not-enforced": 0.1, "transaction-outside-window": 0.05, "broken-extension-history": 0.15, "extension-not-reflected": 0.15}
+FOCUSED_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0.3, "broken-pagination": 0.25, "consent-not-enforced": 0.1, "transaction-outside-window": 0.05, "broken-extension-history": 0.15, "extension-not-reflected": 0.15, "permission-rule-ignored": 0.3, "wrong-permission-error": 0.3, "permissions-not-trimmed": 0.3, "pending-resource-served": 0.4, "multiple-approval-ignored": 0.5}
 focused-campaign:
-	scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),focused-$$(date -u +%Y%m%d))" '$(FOCUSED_RATES)'
+	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),focused-$$(date -u +%Y%m%d))" '$(FOCUSED_RATES)'
 
 up: platform image transmitter-deploy proxy-deploy auth-deploy
 

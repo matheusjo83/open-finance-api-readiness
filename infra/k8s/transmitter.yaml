@@ -33,6 +33,7 @@ spec:
           env:
             - { name: TRANSMITTER_SEED, value: "42" }
             - { name: TRANSMITTER_CUSTOMERS, value: "5" }
+            - { name: TRANSMITTER_COMPANIES, value: "3" }
             - { name: TRANSMITTER_ISSUER, value: "https://keycloak.security.svc/realms/ofb" }
             - { name: TRANSMITTER_CLIENT_ID, value: ofar-transmitter }
             - { name: TRANSMITTER_SECURITY_DIR, value: /security }

@@ -25,7 +25,9 @@ from pyspark.sql import functions as F
 
 CONTRACT_CLASSES = ["missing-required-field", "invalid-format", "missing-interaction-id", "undeclared-field"]
 BUSINESS_CLASSES = ["inconsistent-balance", "broken-pagination", "consent-not-enforced", "transaction-outside-window",
-                    "broken-extension-history", "extension-not-reflected"]
+                    "broken-extension-history", "extension-not-reflected", "permission-rule-ignored",
+                    "wrong-permission-error", "permissions-not-trimmed", "pending-resource-served",
+                    "multiple-approval-ignored"]
 LAYER_OF = {**{c: "contract" for c in CONTRACT_CLASSES}, **{c: "business" for c in BUSINESS_CLASSES}}
 # The classes each rule is meant to find (precision per rule). The schema rules for status,
 # content type and operation aim at no class in particular: any contract defect counts.
@@ -35,7 +37,8 @@ TARGETS = {
     "schema.status": CONTRACT_CLASSES, "schema.content-type": CONTRACT_CLASSES, "schema.operation": CONTRACT_CLASSES,
     "interaction-id.echo": ["missing-interaction-id"],
     "strict.undeclared-field": ["undeclared-field"],
-    "balance.matches-transactions": ["inconsistent-balance"],
+    # A pending account served with made-up data breaks its balance too, when its history is read.
+    "balance.matches-transactions": ["inconsistent-balance", "pending-resource-served"],
     "pagination.duplicate-item": ["broken-pagination"],
     "pagination.missing-next": ["broken-pagination"],
     "pagination.total-records": ["broken-pagination"],
@@ -43,6 +46,10 @@ TARGETS = {
     "transactions.within-window": ["transaction-outside-window"],
     "extensions.history-consistent": ["broken-extension-history"],
     "consent.extension-reflected": ["extension-not-reflected"],
+    "consent.permission-groups": ["permission-rule-ignored", "wrong-permission-error"],
+    "consent.permissions-granted": ["permissions-not-trimmed"],
+    "accounts.listed": ["pending-resource-served"],
+    "consent.renewal-approvals": ["multiple-approval-ignored"],
 }
 CLEAN = "clean"
 Z = 1.959964  # 95 %

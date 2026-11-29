@@ -13,7 +13,7 @@ and a consent lifecycle (create, authorise, read, use, revoke, read again).
 
 Then the consent rules (decision 53), last so the requests before keep their draws: the
 catalogue of creation requests (CREATION_CASES: valid ones, one with a product not offered, one
-with a grouped product, and one per refusal of the groups); and per company its authorised
+with a grouped product, and one per refusal of the groups), once per company; and per company its authorised
 consent read, used by its first representative on the list and every account (detail and
 balances: those pending approvals are refused), renewed by its second representative (refused
 with multiple approvers); and, for a company with multiple approvers, a new business consent
@@ -208,7 +208,11 @@ class Walker:
         yield from self.lifecycle(first["cpf"])
 
         companies = seed.get("companies") or []
-        yield from self.creation_cases(first["cpf"], companies[0] if companies else None)
+        customers = seed["customers"]
+        # The catalogue once per company (a draw of its own each: the proxy counts repeats), the
+        # personal requests by the customers in turn.
+        for index, company in enumerate(companies or [None]):
+            yield from self.creation_cases(customers[index % len(customers)]["cpf"], company)
         for company in companies:
             yield from self.business(company)
 

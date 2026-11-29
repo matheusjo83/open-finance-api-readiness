@@ -10,6 +10,11 @@ Input: the validator's exchange log and contract results (JSONL). Output, as Dat
 - gold: business_checks, one row per rule evaluated on an exchange, with outcome pass, finding
   or inconclusive.
 
+The consent rules (decision 53) judge the consent creations by our own reading of the
+permission groups (GROUPS below, from the portal's table; not the transmitter's code), the
+accounts served against the consent's last list, and the business renewals against the run's
+evidence of multiple approvers.
+
 Pure DataFrame code: the job (job.py) does the reading and the Iceberg writes, the tests feed
 exported runs from local files. Runs on the Spark image's Python 3.10.
 """
@@ -25,6 +30,7 @@ BALANCES = "accountsGetAccountsAccountIdBalances"
 TRANSACTIONS = "accountsGetAccountsAccountIdTransactions"
 TRANSACTIONS_CURRENT = "accountsGetAccountsAccountIdTransactionsCurrent"
 RENEWAL = "consentsPostConsentsConsentIdExtends"
+CREATION = "consentsPostConsents"
 EXTENSIONS = "consentsGetConsentsConsentIdExtensions"
 # Only reads: the POST answers AWAITING_AUTHORISATION, and the authorisation happens outside the API.
 CONSENT_READS = ["consentsGetConsentsConsentId"]
@@ -33,6 +39,36 @@ TRANSACTION_LISTINGS = [TRANSACTIONS, TRANSACTIONS_CURRENT]
 # The specs' default page-size.
 DEFAULT_PAGE_SIZE = 25
 AMOUNT = T.DecimalType(20, 4)
+
+# The permission groups (Consents 3.3.1; portal "Orientações - [DC] Consentimento", 219480491,
+# version 31 of 2026-11-26): (category, chosen one by one, permissions without RESOURCES_READ).
+RESOURCES_READ = "RESOURCES_READ"
+GROUPS = [
+    ("Cadastro", True, ["CUSTOMERS_PERSONAL_IDENTIFICATIONS_READ"]),
+    ("Cadastro", True, ["CUSTOMERS_PERSONAL_ADITTIONALINFO_READ"]),
+    ("Cadastro", True, ["CUSTOMERS_BUSINESS_IDENTIFICATIONS_READ"]),
+    ("Cadastro", True, ["CUSTOMERS_BUSINESS_ADITTIONALINFO_READ"]),
+    ("Contas", True, ["ACCOUNTS_READ", "ACCOUNTS_BALANCES_READ"]),
+    ("Contas", True, ["ACCOUNTS_READ", "ACCOUNTS_OVERDRAFT_LIMITS_READ"]),
+    ("Contas", True, ["ACCOUNTS_READ", "ACCOUNTS_TRANSACTIONS_READ"]),
+    ("Cartão de Crédito", True, ["CREDIT_CARDS_ACCOUNTS_READ", "CREDIT_CARDS_ACCOUNTS_LIMITS_READ"]),
+    ("Cartão de Crédito", True, ["CREDIT_CARDS_ACCOUNTS_READ", "CREDIT_CARDS_ACCOUNTS_TRANSACTIONS_READ"]),
+    ("Cartão de Crédito", True, ["CREDIT_CARDS_ACCOUNTS_READ", "CREDIT_CARDS_ACCOUNTS_BILLS_READ",
+                                 "CREDIT_CARDS_ACCOUNTS_BILLS_TRANSACTIONS_READ"]),
+    ("Operações de Crédito", False, [
+        f"{product}_{suffix}" for product in ("LOANS", "FINANCINGS", "UNARRANGED_ACCOUNTS_OVERDRAFT", "INVOICE_FINANCINGS")
+        for suffix in ("READ", "WARRANTIES_READ", "SCHEDULED_INSTALMENTS_READ", "PAYMENTS_READ")]),
+    ("Investimento", False, ["BANK_FIXED_INCOMES_READ", "CREDIT_FIXED_INCOMES_READ", "FUNDS_READ",
+                             "VARIABLE_INCOMES_READ", "TREASURE_TITLES_READ"]),
+    ("Câmbio", False, ["EXCHANGES_READ"]),
+]
+# What the synthetic transmitter offers among the products chosen one by one (decision 53).
+OFFERED = {"Cadastro", "Contas"}
+PERSONAL = ["CUSTOMERS_PERSONAL_IDENTIFICATIONS_READ", "CUSTOMERS_PERSONAL_ADITTIONALINFO_READ"]
+BUSINESS_REGISTRATION = ["CUSTOMERS_BUSINESS_IDENTIFICATIONS_READ", "CUSTOMERS_BUSINESS_ADITTIONALINFO_READ"]
+GROUP_CODES = ["PERMISSAO_PF_PJ_EM_CONJUNTO", "INFORMACOES_PJ_NAO_INFORMADAS", "PERMISSOES_PJ_INCORRETAS",
+               "COMBINACAO_PERMISSOES_INCORRETA", "SEM_PERMISSOES_FUNCIONAIS_RESTANTES"]
+PENDING = "STATUS_RESOURCE_PENDING_AUTHORISATION"
 
 S = T.StringType()
 EXCHANGE_SCHEMA = T.StructType([
@@ -61,6 +97,9 @@ BALANCE_BODY = T.StructType([T.StructField("data", T.StructType([
 EXTENSIONS_BODY = T.StructType([T.StructField("data", T.ArrayType(T.StructType([
     T.StructField("expirationDateTime", S), T.StructField("previousExpirationDateTime", S),
     T.StructField("requestDateTime", S)])))])
+CREATION_BODY = T.StructType([
+    T.StructField("data", T.StructType([T.StructField("permissions", T.ArrayType(S))])),
+    T.StructField("errors", T.ArrayType(T.StructType([T.StructField("code", S)])))])
 LISTING_BODY = T.StructType([
     T.StructField("data", T.ArrayType(T.StructType([
         T.StructField("accountId", S), T.StructField("transactionId", S),
@@ -350,6 +389,115 @@ def gold(silver_tables: dict[str, DataFrame]) -> DataFrame:
             .unionByName(history_checks).select(*CHECK_COLUMNS))
 
 
+def _strings(values: list[str]) -> Column:
+    return F.array(*[F.lit(v) for v in values])
+
+
+def _groups(groups: list[list[str]]) -> Column:
+    return F.array(*[_strings(g + [RESOURCES_READ]) for g in groups])
+
+
+def expected_creation(asked: Column, business: Column) -> tuple[Column, Column]:
+    """(the 422 codes the request must get, the permissions a 201 must grant), from our own
+    reading of the groups: the request must be exactly a union of whole groups; the groups of
+    products not offered and chosen one by one are removed from the grant; nothing functional
+    left is SEM_PERMISSOES_FUNCIONAIS_RESTANTES."""
+    def within(groups: Column) -> Column:
+        return F.filter(groups, lambda g: F.size(F.array_except(g, asked)) == 0)
+
+    covered = F.array_distinct(F.flatten(within(_groups([g for _, _, g in GROUPS]))))
+    personal, firm = F.arrays_overlap(asked, _strings(PERSONAL)), F.arrays_overlap(asked, _strings(BUSINESS_REGISTRATION))
+    keep = F.array_distinct(F.flatten(within(_groups([g for c, one_by_one, g in GROUPS
+                                                       if not one_by_one or c in OFFERED]))))
+    codes = F.filter(F.array(
+        F.when(personal & firm, F.lit(GROUP_CODES[0])),
+        F.when(firm & ~business, F.lit(GROUP_CODES[1])),
+        F.when(business & personal, F.lit(GROUP_CODES[2])),
+        F.when(F.size(F.array_except(asked, covered)) > 0, F.lit(GROUP_CODES[3]))), lambda c: c.isNotNull())
+    nothing_left = F.size(F.array_except(keep, F.array(F.lit(RESOURCES_READ)))) == 0
+    codes = F.when((F.size(codes) == 0) & nothing_left, F.array(F.lit(GROUP_CODES[4]))).otherwise(codes)
+    return codes, F.filter(asked, lambda p: F.array_contains(keep, p))
+
+
+def consent_rule_checks(tables: dict[str, DataFrame], ok: DataFrame, summary: DataFrame) -> DataFrame:
+    """The three rules of the consent rules (decision 53)."""
+    exchanges = tables["exchanges"]
+    verdicts = tables["contract_results"].select("run_id", "interaction_id", F.col("verdict").alias("contract_verdict"))
+    passed = exchanges.join(verdicts, ["run_id", "interaction_id"], "left").where(F.col("contract_verdict") != "fail")
+
+    # consent.permission-groups / consent.permissions-granted: each creation the contract layer
+    # passed (201 or 422), against what the request's permissions call for.
+    body = F.from_json("response_body", CREATION_BODY)
+    creations = (passed.where((F.col("operation") == CREATION) & F.col("status").isin(201, 422))
+                 .withColumn("asked", F.from_json(F.get_json_object("request_body", "$.data.permissions"), T.ArrayType(S)))
+                 .where(F.col("asked").isNotNull())
+                 .withColumn("business", F.get_json_object("request_body", "$.data.businessEntity").isNotNull())
+                 .withColumn("codes", F.array_sort(F.array_distinct(F.array_intersect(
+                     F.transform(F.coalesce(body.getField("errors"), F.array()), lambda e: e.getField("code")),
+                     _strings(GROUP_CODES)))))
+                 .withColumn("granted", F.coalesce(body.getField("data").getField("permissions"), F.array().cast(T.ArrayType(S)))))
+    expected_codes, expected_grant = expected_creation(F.col("asked"), F.col("business"))
+    creations = creations.withColumn("expected_codes", F.array_sort(expected_codes)).withColumn("expected_grant", expected_grant)
+    refused = creations.where(F.size("expected_codes") > 0)
+    wrong_refusal = (F.col("status") != 422) | (F.col("codes") != F.col("expected_codes"))
+    group_checks = _check(refused, "consent.permission-groups", _when(wrong_refusal),
+                          F.when(F.col("status") != 422, F.lit("status")).when(wrong_refusal, F.lit("/errors")),
+                          F.when(wrong_refusal, F.format_string("%d %s, the groups call for 422 %s", "status",
+                                                                F.array_join("codes", ","), F.array_join("expected_codes", ","))))
+    granted = creations.where(F.size("expected_codes") == 0)
+    wrong_grant = (F.col("status") != 201) | (F.array_sort("granted") != F.array_sort("expected_grant"))
+    grant_checks = _check(granted, "consent.permissions-granted", _when(wrong_grant),
+                          F.when(F.col("status") != 201, F.lit("status")).when(wrong_grant, F.lit("/data/permissions")),
+                          F.when(wrong_grant, F.format_string(
+                              "granted %s, the groups call for %s", F.array_join(F.array_sort("granted"), ","),
+                              F.array_join(F.array_sort("expected_grant"), ","))))
+
+    # accounts.listed: an account served (200) under a consent is in that consent's last list
+    # before it. Calls of a consent that listed nothing before are not judged; when that list is
+    # not usable (not a 200 the contract layer passed, a page left out, an incomplete listing or a
+    # repeated item) the call is inconclusive.
+    lists = (exchanges.where((F.col("operation") == ACCOUNTS_LIST) & F.col("consent").isNotNull())
+             .select(F.col("walk_id").alias("l_walk"), F.col("consent").alias("l_consent"), F.col("seq").alias("l_seq"),
+                     _listing().alias("l_listing")))
+    calls = ok.where(F.col("operation").startswith("accountsGetAccountsAccountId") & (F.col("status") == 200)
+                     & F.col("consent").isNotNull()).withColumn("account_id", _account_id())
+    last = Window.partitionBy("interaction_id").orderBy(F.col("l_seq").desc())
+    judged = (calls.join(lists, (F.col("walk_id") == F.col("l_walk")) & (F.col("consent") == F.col("l_consent"))
+                         & (F.col("l_seq") < F.col("seq")))
+              .withColumn("rank", F.row_number().over(last)).where("rank = 1"))
+    usable_lists = (summary.where(F.col("complete") & (F.col("duplicated_ids") == 0))
+                    .join(tables["excluded_pages"].select("listing").distinct(), "listing", "left_anti")
+                    .select(F.col("listing").alias("u_listing"), F.lit(True).alias("usable_list")))
+    listed = (tables["listing_items"].where(F.col("operation") == ACCOUNTS_LIST)
+              .select(F.col("listing").alias("i_listing"), F.col("item_id").alias("i_account"), F.lit(True).alias("listed"))
+              .distinct())
+    judged = (judged.join(usable_lists, F.col("l_listing") == F.col("u_listing"), "left")
+              .join(listed, (F.col("l_listing") == F.col("i_listing")) & (F.col("account_id") == F.col("i_account")), "left"))
+    unlisted = F.col("usable_list").isNotNull() & F.col("listed").isNull()
+    listed_checks = _check(judged, "accounts.listed", _when(unlisted, F.col("usable_list").isNull()),
+                           F.when(unlisted, F.lit("status")),
+                           F.when(unlisted, F.format_string("account %s served, not in the consent's last list", "account_id")))
+
+    # consent.renewal-approvals: a business renewal (with businessEntity) answered 201 although,
+    # earlier in the walk, an account of the consent was refused as pending multiple approvals
+    # (a 403 the contract layer passed). Without that evidence a receiver cannot tell: inconclusive.
+    pending = (passed.where((F.col("status") == 403) & F.col("response_body").contains(PENDING) & F.col("consent").isNotNull())
+               .select(F.col("walk_id").alias("p_walk"), F.col("consent").alias("p_consent"), F.col("seq").alias("p_seq")))
+    renewed = (passed.where((F.col("operation") == RENEWAL) & (F.col("status") == 201)
+                            & F.get_json_object("request_body", "$.data.businessEntity").isNotNull())
+               .withColumn("consent_id", _consent_of_path()))
+    evidence = (renewed.join(pending, (F.col("walk_id") == F.col("p_walk")) & (F.col("consent_id") == F.col("p_consent"))
+                             & (F.col("p_seq") < F.col("seq")), "left")
+                .groupBy("run_id", "walk_id", "seq", "interaction_id", "operation")
+                .agg(F.count("p_seq").alias("pending_refusals")))
+    approvals_checks = _check(evidence, "consent.renewal-approvals",
+                              _when(F.col("pending_refusals") > 0, F.col("pending_refusals") == 0),
+                              F.when(F.col("pending_refusals") > 0, F.lit("status")),
+                              F.when(F.col("pending_refusals") > 0, F.format_string(
+                                  "renewed without a redirect after %d refusal(s) pending multiple approvals", "pending_refusals")))
+    return group_checks.unionByName(grant_checks).unionByName(listed_checks).unionByName(approvals_checks)
+
+
 def build(exchanges: DataFrame, contract: DataFrame) -> dict[str, DataFrame]:
     """Every table of the run, by name."""
     tables = bronze(exchanges, contract)
@@ -362,5 +510,8 @@ def build(exchanges: DataFrame, contract: DataFrame) -> dict[str, DataFrame]:
     excluded_pages = (tables["exchanges"].join(ok.select("interaction_id"), "interaction_id", "left_anti")
                       .where(F.col("operation").isin(LISTINGS))
                       .select("interaction_id", _listing().alias("listing"), _page().alias("page")))
-    tables["business_checks"] = gold({**tables, "accounts_calls": accounts_calls, "excluded_pages": excluded_pages})
+    inputs = {**tables, "accounts_calls": accounts_calls, "excluded_pages": excluded_pages}
+    summary = listings(tables["listing_pages"], tables["listing_items"])
+    tables["business_checks"] = (gold(inputs).unionByName(consent_rule_checks(inputs, ok, summary))
+                                 .select(*CHECK_COLUMNS))
     return tables
