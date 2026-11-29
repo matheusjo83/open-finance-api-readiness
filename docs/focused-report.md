@@ -8,7 +8,8 @@ focused rates: the contract classes off, `inconsistent-balance` 0.3, `broken-pag
 `extension-not-reflected` 0.15, `permission-rule-ignored`, `wrong-permission-error` and
 `permissions-not-trimmed` 0.3, `pending-resource-served` 0.4 and `multiple-approval-ignored`
 0.5, where each applies ([report.md](report.md#campaigns-and-reproducibility), decisions 37, 38
-and 53). The snapshot of 2026-11-24, before the consent rules, is in the history of this file.
+and 53). The snapshot of 2026-11-24, before the consent rules, is in the history of this file. The
+campaign's log is not in git: it is in the [v2.1.0 evidence](https://github.com/matheusjo83/open-finance-api-readiness/releases/tag/v2.1.0), with the report.
 
 The mix is artificial. These figures say how well each business rule finds its class when it
 sees it many times, not how the pipeline does on realistic traffic: that is the reference

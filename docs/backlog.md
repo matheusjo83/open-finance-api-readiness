@@ -51,7 +51,8 @@ Small items, to take with the next release that touches them:
 - **Consent ids at random**: the transmitter creates consents with `uuid4`, so the defects drawn for created consents differ from run to run (a proxy test failed 1 run in 16 on it, fixed in PR #22). Seeded ids would make whole runs reproducible, but they change every draw of the campaigns, so it is a decision of its own.
 - **`make proxy-smoke` right after a rollout** sometimes times out connecting (the old pod still behind the Service), with the image of main too. CI deploys once, so it does not fail there; a retry in the script would fix it.
 - **Timeouts**: a call the client gives up on after 15 seconds should be reported with 408, and the proxy's upstream timeout (10 seconds) answers 500, not the manual's 504. No defect delays responses yet; item 17 or a latency class would need both.
-- **Every minute of the day**: the history at full volume (about 57 million reports) is the scale benchmark below.
+- **Every minute of the day**: the history at full volume (about 57 million reports) is the scale benchmark below (item 24).
+- **The jobs' tests in CI** grew by about 100 seconds with item 20 (136 to 238 s): the four consent rules run in the `build()` of every exported run, and the nine cases of `test_our_reading_of_the_groups` each start a Spark job. The checks job is still shorter than the platform job. If it nears it, the cases can share one DataFrame and each run's `build()` can be cached for the session.
 
 ## Security layer
 
@@ -71,13 +72,57 @@ Item 19 was released as [v2.0.0](https://github.com/matheusjo83/open-finance-api
 
 Designed on 2026-11-28 (decision 53), for v2.1.0.
 
-- [ ] **20. Rest of the consent state machine** ([transmitter.md](transmitter.md#permission-groups)): the permission groups and business customers with multiple approvers.
+- [x] **20. Rest of the consent state machine** ([transmitter.md](transmitter.md#permission-groups)): the permission groups and business customers with multiple approvers.
   - [x] Stage 1: the transmitter judges the permission groups (the five 422s of the groups and of business customers, every one that applies), grants without the groups of products it does not offer (credit cards) and keeps the grouped ones; companies in the dataset (a stream of their own, the customers' draws unchanged), each with two representatives, one with a single approval and two with multiple approvers; a business consent approved by a representative, accounts pending a second approval left out of the list and answering 403 `STATUS_RESOURCE_PENDING_AUTHORISATION`, renewal by any representative and 422 `DEPENDE_MULTIPLA_ALCADA` with multiple approvers. The walk is unchanged.
   - [x] Stage 2: the walk's catalogue of creation requests (four valid, six refused by the groups) and the companies' consents (representatives as Keycloak users, a renewal by the second representative, a second approval that shares the pending accounts); five business classes in the proxy (`permission-rule-ignored`, `wrong-permission-error`, `permissions-not-trimmed`, `pending-resource-served`, `multiple-approval-ignored`), each valid against the specs, at rate 0 until stage 3; the rates checked per route. Found on the way: Keycloak's user profile dropped the users' `cpf`, so the transmitter's check of the customer never ran in the real flows; the realm declares it now ([security.md](security.md#findings)).
   - [x] Stage 3: four business rules (`consent.permission-groups` and `consent.permissions-granted`, our own judge of the groups in Spark; `accounts.listed`, an account served must be in the consent's last list; `consent.renewal-approvals`, a business renewal after a refusal pending multiple approvals), the five classes on at 0.2 and in the detection report, gated; the catalogue once per company; campaigns with `COMPANIES` (default 15).
 
+Item 20 was released as [v2.1.0](https://github.com/matheusjo83/open-finance-api-readiness/releases/tag/v2.1.0), with the reference and focused campaigns of 2026-11-28.
+
 ## Later
 
-Each one is a release of its own, designed before it is built. Suggested order after item 20: Pix and several institutions.
+Each one is a release of its own, designed before it is built (sources, scope, defect classes,
+rules and their gate), as items 13, 19 and 20 were. What follows is the scope as seen now, what
+each depends on and the questions its design must answer. Suggested order: 21 to 24.
 
-- Payments (Pix), several simulated institutions, orchestration (Airflow), scale benchmark.
+- [ ] **21. Payments (Pix)**: a second API family, likely a major version, since it adds signed
+  messages to the walk as item 19 added the real flows.
+  - Scope: the Payments API (payment consent and Pix initiation), pinned from the portal, in the
+    transmitter with its status lifecycle; signed request and response bodies (JWS, as FAPI-BR
+    asks for payments) and the idempotency key.
+  - Layers: contract (the spec and the signatures); business (the payment against its consent's
+    amount and creditor, the order of the statuses, a repeated idempotency key answered with
+    the same payment); operational (the payments' SLAs and limits added to `requirements.json`);
+    security (the suite's payments plan, if it runs headless as the accounts plan does).
+  - Defect classes to consider: a missing or invalid signature, an idempotency key ignored (a
+    second payment), a status out of order, a payment beyond its consent.
+  - Depends on item 19 (the flows, the PKI for the signing keys).
+  - Questions: which version of the API and which Pix products (immediate only, or scheduled and
+    automatic too); whether the walk settles payments against a simulated SPI or stops at
+    acceptance.
+- [ ] **22. Several institutions**: the receiver against many transmitters.
+  - Scope: N transmitters, each an organisation with its own certificates, dataset and defect
+    seed; a Directory stand-in (participants, their endpoints and keys) that the walk reads
+    instead of fixed URLs.
+  - Measures: detection per institution and across them; the PCM pairing and the operational
+    verdicts per institution (the overload verdict is per institution already).
+  - Depends on item 19; payments (item 21) would be walked per institution too.
+  - Closes part of v2.0.0's "no Directory" limitation; software statements and ICP-Brasil
+    certificates stay out.
+  - Questions: one Keycloak with a realm per institution, or one Keycloak each; how far the
+    Directory stand-in goes (dynamic client registration with a software statement or not).
+- [ ] **23. Orchestration (Airflow)**: the pipeline as DAGs instead of a sequence of Make targets.
+  - Scope: the steps (deploy, walk, business rules, report; history, operational job; limits;
+    the campaigns) as Airflow DAGs in the cluster, launching the SparkApplications, with retries,
+    per-run parameters and the campaigns' runs as backfills. Make stays for development.
+  - Questions: whether CI runs the DAGs or keeps Make (its time); the Spark Operator's own
+    sensor or a pod operator; Airflow's metadata in the CloudNativePG Postgres already there.
+  - On the way: the retry `make proxy-smoke` needs after a rollout (above).
+- [ ] **24. Scale benchmark**: what the jobs cost at a real receiver's volume.
+  - Scope: the 90-day history at full volume (about 57 million reports), the walk with thousands
+    of customers and companies, and the business rules and the report over them; time, memory
+    and storage per volume, as a curve.
+  - Measures where kind on a laptop stops and what would change on a real cluster (partitions,
+    the memory of decision 35).
+  - Questions: the machine (a laptop is the ceiling of kind; a second node or a cloud cluster);
+    which volumes are worth measuring.
