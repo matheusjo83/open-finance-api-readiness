@@ -41,14 +41,14 @@ def validate_module(specs, signing):
     from defect_proxy.labels import LabelSink
     from defect_proxy.labels import MemoryStore as LabelStore
 
-    from .conftest import RUN_ID, Run, make_transmitter, make_walker
+    from .conftest import RUN_ID, Run, make_transmitter, make_walker, proxy_signer
 
     clients = []
 
     def make(rates):
         labels = LabelStore()
         proxy = create_proxy(httpx2.ASGITransport(app=make_transmitter(signing)), seed=42, rates=rates,
-                             sink=LabelSink(labels, run_id=RUN_ID), flush_seconds=3600)
+                             sink=LabelSink(labels, run_id=RUN_ID), flush_seconds=3600, signer=proxy_signer(signing))
         client = TestClient(proxy)
         client.__enter__()
         clients.append(client)

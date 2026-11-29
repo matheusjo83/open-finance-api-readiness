@@ -236,7 +236,7 @@ def test_parse_rates():
                 '{"early-traffic-limit": 0.6, "early-operational-limit": 0.5}']:
         with pytest.raises(ValueError):
             parse_rates(bad)
-    assert set(BY_ID) == {d.id for d in CATALOGUE} and len(CATALOGUE) == 15
+    assert set(BY_ID) == {d.id for d in CATALOGUE} and len(CATALOGUE) == 26  # 15 data, 11 payments
 
 
 def test_sink_keeps_records_when_a_write_fails():

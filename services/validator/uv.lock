@@ -211,6 +211,7 @@ dependencies = [
     { name = "boto3" },
     { name = "cryptography" },
     { name = "httpx2" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "starlette" },
     { name = "uvicorn" },
 ]
@@ -220,6 +221,7 @@ requires-dist = [
     { name = "boto3" },
     { name = "cryptography" },
     { name = "httpx2" },
+    { name = "pyjwt", extras = ["crypto"] },
     { name = "starlette" },
     { name = "uvicorn" },
 ]

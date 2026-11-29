@@ -107,11 +107,14 @@ each depends on and the questions its design must answer. Suggested order: 21 to
     payments in the operational requirements, declared and checked, not measured
     (`endpoints.measured`); the balance rule pairs a balance with its own consent's history
     first (decision 55).
-  - [ ] Stage 2b: the proxy's eleven classes at rate 0, re-signed with the transmitter's key
-    (`bad-signature`, `wrong-claims`, `unsigned-response`; `idempotency-ignored`,
-    `idempotency-conflict-accepted`, `payment-diverges-accepted`, `consent-not-consumed`,
-    `status-regression`, `cancellation-wrongly-accepted`, `settlement-not-reflected`,
-    `pending-approval-paid`).
+  - [x] Stage 2b: the proxy's eleven classes at rate 0 ([defects.md](defects.md#payment-classes),
+    decision 56), a changed message signed again with the transmitter's key: `bad-signature`,
+    `wrong-claims`, `unsigned-response` (each found by its signature rule);
+    `idempotency-ignored`, `idempotency-conflict-accepted`, `payment-diverges-accepted`,
+    `pending-approval-paid`, `consent-not-consumed`, `status-regression`,
+    `cancellation-wrongly-accepted`, `settlement-not-reflected` (passing the contract). The
+    payments' draw keyed on the route and its occurrence; the settlement drawn when a payment is
+    first served settled.
   - [ ] Stage 3: the business rules, the classes on, the report gated, the campaigns.
   - [ ] Stage 4: the suite's payments flavour in the local security campaign, security variants.
   - Scope: the Payments API (payment consent and Pix initiation), pinned from the portal, in the

@@ -22,6 +22,7 @@ from contract_validator.validate import run
 from contract_validator.walk import Walker
 from defect_proxy.app import create_app as create_proxy
 from defect_proxy.catalogue import CATALOGUE
+from defect_proxy.jws import Signer as ProxySigner
 from defect_proxy.labels import LabelSink
 from defect_proxy.labels import MemoryStore as LabelStore
 from transmitter import jws
@@ -42,6 +43,11 @@ def signing_for(run_id: str) -> dict:
     return {"transmitter": transmitter, "receiver_jwk": private,
             "transmitter_directory": jws.Directory.from_jwks({receiver.organisation_id: receiver.public_jwks()}),
             "receiver_directory": {transmitter.organisation_id: transmitter.public_jwks()}}
+
+
+def proxy_signer(signing: dict) -> ProxySigner:
+    """The transmitter's key as the proxy holds it, to sign its payment classes' messages."""
+    return ProxySigner(signing["transmitter"].kid, signing["transmitter"].key)
 
 
 @pytest.fixture(scope="session")
@@ -100,7 +106,8 @@ def validate(specs, signing):
         transmitter = make_transmitter(signing)
         labels = LabelStore()
         proxy = create_proxy(httpx2.ASGITransport(app=transmitter), seed=seed, rates=rates,
-                             sink=LabelSink(labels, run_id=RUN_ID), flush_seconds=3600)
+                             sink=LabelSink(labels, run_id=RUN_ID), flush_seconds=3600,
+                             signer=proxy_signer(signing))
         client = TestClient(proxy)
         client.__enter__()
         opened.append(client)

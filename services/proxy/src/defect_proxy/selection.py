@@ -4,7 +4,9 @@ The key is the seed, the method, the path, the sorted query, the consent (of the
 caller.py) and, from the second time the same request comes in the proxy's run, its occurrence;
 the interaction id and the token itself are left out (a JWT is new on every login), so a walk
 draws the same in every run. The occurrence keeps a repeated request a draw of its own, as the
-walk's second read of a consent (decision 33). One uniform draw from
+walk's second read of a consent (decision 33). On the Payments API the key is the route and its
+occurrence instead (decision 56): its consents and payments get new ids in every run, and the
+walk calls the routes in the same order, so the n-th call of a route draws the same. One uniform draw from
 the key walks the applicable classes, in catalogue order, accumulating their rates: at most one
 defect per response, and each class is chosen with probability equal to its rate.
 """
@@ -15,7 +17,7 @@ import hashlib
 import json
 import random
 
-from .catalogue import CATALOGUE, ROUTES, Defect, Exchange
+from .catalogue import CATALOGUE, PAYMENT_ROUTE_NAMES, PAYMENT_ROUTES, ROUTES, Defect, Exchange
 from .limits import LIMIT_CATALOGUE
 
 
@@ -33,7 +35,7 @@ def parse_rates(raw: str | None) -> dict[str, float]:
     if any(not 0 <= r <= 1 for r in rates.values()):
         raise ValueError("defect rates must be between 0 and 1")
     # One draw per exchange: the classes that can apply to the same route add up to at most 1.
-    for _, _, name in ROUTES:
+    for _, _, name in ROUTES + PAYMENT_ROUTES:
         total = sum(rates[d.id] for d in CATALOGUE if d.routes is None or name in d.routes)
         if total > 1 + 1e-9:
             raise ValueError(f"response defect rates on {name} add up to {total:.2f}; at most 1 so one draw picks one class")
@@ -44,6 +46,9 @@ def parse_rates(raw: str | None) -> dict[str, float]:
 
 
 def request_key(seed: int, ex: Exchange, occurrence: int = 1) -> str:
+    if ex.route in PAYMENT_ROUTE_NAMES:
+        key = f"{seed}|{ex.method}|{ex.route}"
+        return key if occurrence == 1 else f"{key}|{occurrence}"
     query = "&".join(f"{k}={v}" for k, v in sorted(ex.query))
     key = f"{seed}|{ex.method}|{ex.path}|{query}|{ex.consent or ''}"
     return key if occurrence == 1 else f"{key}|{occurrence}"

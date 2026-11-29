@@ -273,6 +273,14 @@ auth-deploy: cluster security-render transmitter-deploy
 	kubectl -n ofb set env deployment/transmitter TRANSMITTER_DEFECTS="$$(cat $(SECURITY_DIR)/transmitter-defects)"
 	kubectl -n ofb patch deployment transmitter -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":\
 	{\"ofar/security-id\":\"$$(cat $(SECURITY_DIR)/pki/ca.pem $(SECURITY_DIR)/pki/transmitter* $(SECURITY_DIR)/pki/directory.json | sha256sum | cut -c1-12)\"}}}}}"
+	@# The defect proxy signs its payment classes' messages with the transmitter's key (only that
+	@# file): it rolls when the key changes, if it is deployed (make proxy-deploy).
+	kubectl -n ofb create secret generic proxy-security --dry-run=client -o yaml \
+	  --from-file=transmitter-signing.jwks.json=$(SECURITY_DIR)/pki/transmitter-signing.jwks.json | kubectl apply -f -
+	if kubectl -n ofb get deployment proxy >/dev/null 2>&1; then \
+	  kubectl -n ofb patch deployment proxy -p "{\"spec\":{\"template\":{\"metadata\":{\"annotations\":\
+	{\"ofar/security-id\":\"$$(sha256sum < $(SECURITY_DIR)/pki/transmitter-signing.jwks.json | cut -c1-12)\"}}}}}" && \
+	  kubectl -n ofb rollout status deployment/proxy --timeout=3m; fi
 	sed "s|ofar/config-id: .*|ofar/config-id: \"$(config_id)\"|" infra/k8s/auth.yaml | kubectl apply -f -
 	kubectl -n security delete deployment/rs-stub service/rs-stub configmap/rs-stub-nginx secret/rs-stub-tls \
 	  --ignore-not-found

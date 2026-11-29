@@ -34,8 +34,8 @@ ROUTES = [
     ("GET", re.compile(rf"^{CONSENTS}/consents/[^/]+$"), "consents.read"),
     ("DELETE", re.compile(rf"^{CONSENTS}/consents/[^/]+$"), "consents.delete"),
 ]
-# The Payments API's operations (decision 54): reported to the PCM, but no defect is drawn on them
-# yet (item 21's stage 2b), so they are apart from ROUTES.
+# The Payments API's operations (decision 54): their classes are in payment_defects.py (decision
+# 56), apart from ROUTES so the data classes keep to the data APIs.
 PAYMENTS = "/open-banking/payments/v5"
 PAYMENT_ROUTES = [
     ("POST", re.compile(rf"^{PAYMENTS}/consents$"), "payments.consents.create"),
@@ -49,6 +49,8 @@ PAYMENT_ROUTES = [
 TRANSACTION_ROUTES = {"accounts.transactions", "accounts.transactions-current"}
 PAGINATED_ROUTES = {"accounts.list"} | TRANSACTION_ROUTES
 ACCOUNT_ROUTES = {name for _, _, name in ROUTES if name.startswith("accounts.")}
+DATA_ROUTES = frozenset(name for _, _, name in ROUTES)
+PAYMENT_ROUTE_NAMES = frozenset(name for _, _, name in PAYMENT_ROUTES)
 
 # The 422s of the permission groups and of business customers (Consents 3.3.1, decision 53).
 GROUP_CODES = ["PERMISSAO_PF_PJ_EM_CONJUNTO", "INFORMACOES_PJ_NAO_INFORMADAS", "PERMISSOES_PJ_INCORRETAS",
@@ -74,13 +76,12 @@ REQUIRED_FIELDS = {
 
 
 def route_of(method: str, path: str) -> str | None:
-    return next((name for m, pattern, name in ROUTES if m == method and pattern.match(path)), None)
+    """The route of a request: of the data APIs (ROUTES) or of the Payments API."""
+    return next((name for m, pattern, name in ROUTES + PAYMENT_ROUTES if m == method and pattern.match(path)), None)
 
 
-def reported_route_of(method: str, path: str) -> str | None:
-    """The route a PCM report is made for: the defect routes and the Payments API's."""
-    return route_of(method, path) or next(
-        (name for m, pattern, name in PAYMENT_ROUTES if m == method and pattern.match(path)), None)
+# The route a PCM report is made for: every route has its report.
+reported_route_of = route_of
 
 
 @dataclass
@@ -98,6 +99,13 @@ class Exchange:
     upstream_status: int = 0
     request_body: Any = None  # parsed JSON, or None
     replaced: Callable[[str], Awaitable[tuple[int, dict[str, str], Any]]] | None = None
+    # The Payments API (jws.py): the response's payload, claims included, when it is signed (a
+    # defect changes it and the proxy signs it again); the request's message without claims;
+    # bytes served as they are (the signature classes); what the proxy remembers of the run.
+    message: dict | None = None
+    request_message: dict | None = None
+    raw: bytes | None = None
+    memory: Any = None
 
     @property
     def token(self) -> str | None:
@@ -221,7 +229,7 @@ async def _invalid_format(ex: Exchange, rng: random.Random, ctx: Context) -> Inj
 
 
 def _missing_interaction_id_applies(ex: Exchange) -> bool:
-    return ex.route is not None and "x-fapi-interaction-id" in ex.headers
+    return ex.route in DATA_ROUTES and "x-fapi-interaction-id" in ex.headers
 
 
 async def _missing_interaction_id(ex: Exchange, rng: random.Random, ctx: Context) -> Injection:
@@ -497,12 +505,12 @@ CATALOGUE: list[Defect] = [
     Defect("missing-required-field", "contract", "A required field is removed from the body.",
            _missing_required_applies, _missing_required, routes=frozenset(REQUIRED_FIELDS)),
     Defect("invalid-format", "contract", "An amount or date-time breaks its pattern.",
-           _invalid_format_applies, _invalid_format),
+           _invalid_format_applies, _invalid_format, routes=DATA_ROUTES),
     Defect("missing-interaction-id", "contract", "The x-fapi-interaction-id response header is dropped.",
-           _missing_interaction_id_applies, _missing_interaction_id),
+           _missing_interaction_id_applies, _missing_interaction_id, routes=DATA_ROUTES),
     Defect("undeclared-field", "contract",
            "A field the specification does not declare is added (no schema sets additionalProperties: false).",
-           _undeclared_field_applies, _undeclared_field),
+           _undeclared_field_applies, _undeclared_field, routes=DATA_ROUTES),
     Defect("inconsistent-balance", "business", "availableAmount no longer equals the signed sum of completed transactions.",
            _inconsistent_balance_applies, _inconsistent_balance, routes=frozenset({"accounts.balances"})),
     Defect("broken-pagination", "business", "A page repeats an item, loses its next link or misreports totalRecords.",
@@ -539,4 +547,10 @@ CATALOGUE: list[Defect] = [
            "The renewal of a consent with multiple approvers is done instead of a 422 DEPENDE_MULTIPLA_ALCADA.",
            _approvals_applies, _approvals_ignored, default_rate=0.2, routes=frozenset({"consents.extend"})),
 ]
+# The Payments API's classes (decision 56), after the data classes: the draw walks the catalogue
+# in order, so the data classes keep their draws. Imported here, at the end, because they are
+# built from this module's Exchange, Injection and Defect.
+from .payment_defects import PAYMENT_CATALOGUE  # noqa: E402
+
+CATALOGUE += PAYMENT_CATALOGUE
 BY_ID = {d.id: d for d in CATALOGUE}

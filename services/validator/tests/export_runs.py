@@ -21,7 +21,7 @@ from defect_proxy.labels import LabelSink
 from defect_proxy.labels import MemoryStore as LabelStore
 from defect_proxy.selection import parse_rates
 
-from .conftest import SPECS, load_specs, make_transmitter, make_walker, NOW, only, signing_for, zero_rates
+from .conftest import SPECS, load_specs, make_transmitter, make_walker, NOW, proxy_signer, only, signing_for, zero_rates
 
 BUSINESS = ["inconsistent-balance", "broken-pagination", "consent-not-enforced", "transaction-outside-window",
             "broken-extension-history", "extension-not-reflected", "permission-rule-ignored", "wrong-permission-error",
@@ -34,7 +34,7 @@ def export(directory: Path, name: str, rates: dict[str, float], specs) -> dict:
     transmitter = make_transmitter(signing)
     labels = LabelStore()
     proxy = create_proxy(httpx2.ASGITransport(app=transmitter), seed=42, rates=rates,
-                         sink=LabelSink(labels, run_id=name), flush_seconds=3600)
+                         sink=LabelSink(labels, run_id=name), flush_seconds=3600, signer=proxy_signer(signing))
     store = MemoryStore()
     with TestClient(proxy) as client:
         summary = run(client, specs, store, walker=make_walker(client, signing))
