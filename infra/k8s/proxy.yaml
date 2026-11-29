@@ -36,6 +36,10 @@ spec:
             - { name: S3_ENDPOINT, value: "http://seaweedfs-all-in-one.storage.svc:8333" }
             - { name: LABELS_BUCKET, value: lakehouse }
             - { name: AWS_REGION, value: us-east-1 }
+            # The transmitter's signing key (Secret proxy-security, made by make auth-deploy): the
+            # payment classes sign their messages again with it (decision 56). Without it they
+            # do not apply.
+            - { name: TRANSMITTER_SIGNING_KEY, value: /security/transmitter-signing.jwks.json }
           envFrom:
             - secretRef: { name: labels-credentials }
           ports:
@@ -50,6 +54,11 @@ spec:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: security, mountPath: /security, readOnly: true }
+      volumes:
+        - name: security
+          secret: { secretName: proxy-security, optional: true }
 ---
 apiVersion: v1
 kind: Service

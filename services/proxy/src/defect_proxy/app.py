@@ -26,8 +26,10 @@ from starlette.routing import Route
 
 from .caller import is_jwt, origin as origin_of
 from .catalogue import Context, Exchange, route_of
+from .jws import Signer, decode, is_signed, strip
 from .labels import LabelSink
 from .limits import LimitDefects
+from .payment_defects import SETTLEMENT, Memory, settlement_follow_up
 from .selection import choose, request_key
 from .telemetry import Parties, TelemetryMiddleware
 
@@ -41,7 +43,9 @@ def new_run_id() -> str:
 
 def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict[str, float], sink: LabelSink,
                flush_seconds: float = 5.0, parties: Parties = Parties(),
-               clock=lambda: datetime.now(timezone.utc)) -> Starlette:
+               clock=lambda: datetime.now(timezone.utc), signer: Signer | None = None) -> Starlette:
+    """`signer`: the transmitter's signing key of the Payments API (jws.py); without it the
+    classes that change a signed message do not apply."""
     # The server's PCM reports: same store and run as the labels.
     reports = LabelSink(sink.store, sink.run_id, sink.max_buffer, kind="pcm/server")
 
@@ -56,6 +60,8 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
     # times each request key came in this run.
     tokens: dict[str, str] = {}
     occurrences: collections.Counter[str] = collections.Counter()
+    # What the payment classes need of the run (payment_defects.py).
+    memory = Memory(signer=signer)
 
     async def substitute_consent(token: str) -> str | None:
         """The AUTHORISED seeded consent of the customer whose consent is `token`."""
@@ -160,6 +166,9 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
             status=upstream_response.status_code, headers=response_headers(upstream_response),
             body=parse(upstream_response), upstream_status=upstream_response.status_code, replaced=replaced,
             request_body=request_json(body),
+            message=decode(upstream_response.content) if is_signed(upstream_response.headers.get("content-type")) else None,
+            request_message=(strip(decode(body) or {}) or None) if is_signed(request.headers.get("content-type")) else None,
+            memory=memory,
         )
         origin = origin_of(request.headers)
         if is_jwt(ex.token) and ex.consent and 200 <= ex.upstream_status < 300:
@@ -168,9 +177,13 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         occurrences[key] += 1
         injection, defect = None, None
         refused = limit_defects.apply(ex, origin, clock())
-        chosen = None if refused else choose(seed, rates, ex, occurrences[key])
+        # A hidden settlement's account (settlement-not-reflected) is changed without a draw.
+        follow_up = None if refused else settlement_follow_up(ex)
+        chosen = None if refused or follow_up else choose(seed, rates, ex, occurrences[key])
         if refused is not None:
             defect, injection = refused
+        if follow_up is not None:
+            defect, injection = SETTLEMENT, follow_up
         if chosen is not None:
             defect, rng = chosen
             injection = await defect.inject(ex, rng, context)
@@ -193,10 +206,16 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         }
         if sink.add(record):
             asyncio.create_task(sink.aflush())
+        memory.observe(ex, request_key(seed, ex, occurrences[key]), rates.get(SETTLEMENT.id, 0.0))
 
         if defect is None and ex.status == upstream_response.status_code:
             return Response(upstream_response.content, upstream_response.status_code, ex.headers)
-        content = b"" if ex.body is None else json.dumps(ex.body, ensure_ascii=False, separators=(",", ":")).encode()
+        if ex.raw is not None:
+            content = ex.raw
+        elif ex.message is not None:  # a signed message changed: signed again (payment_defects.py)
+            content = signer.sign(ex.message).encode()
+        else:
+            content = b"" if ex.body is None else json.dumps(ex.body, ensure_ascii=False, separators=(",", ":")).encode()
         return Response(content, ex.status, ex.headers)
 
     async def healthz(request: Request) -> Response:

@@ -16,7 +16,7 @@ against the specification and break one of the transmitter's
 |---|---|---|---|---|
 | `missing-required-field` | contract | 2xx with a body (not overdraft-limits) | A required field of `data` (or of one list item) is removed | 0.05 |
 | `invalid-format` | contract | 2xx with an amount or a `*DateTime` under `data` | `"123.45"` becomes `"123,45"` or `"123.4"`; `2026-11-16T10:00:00Z` becomes `2026-11-16 10:00:00` | 0.05 |
-| `missing-interaction-id` | contract | every Open Finance response | The `x-fapi-interaction-id` response header is dropped | 0.05 |
+| `missing-interaction-id` | contract | every response of the data APIs (Consents, Accounts) | The `x-fapi-interaction-id` response header is dropped | 0.05 |
 | `undeclared-field` | contract | 2xx with a body | `internalReference` is added to `data` or to one item | 0.05 |
 | `inconsistent-balance` | business | balances | `availableAmount` shifted by ±0.01 to ±499.99 | 0.05 |
 | `broken-pagination` | business | accounts list, transactions | One of: last item replaced by a copy of the first; `links.next` removed while more pages exist; `meta.totalRecords` increased | 0.05 |
@@ -55,6 +55,42 @@ still add up to at most 1 (the balances: 0.2 of the contract classes, `inconsist
 `consent-not-enforced` and this, 0.95). They need the request's body (the permissions asked
 for) and, for the renewal, the consent as the transmitter has it, which the proxy reads on the
 stand-in path.
+
+## Payment classes
+
+The Payments API's responses are signed messages (decision 54): a JWS whose payload carries
+the claims `aud`, `iss`, `jti` and `iat` around the message. The proxy reads the payload without
+checking it, and a class that changes the message signs it again with the transmitter's own key
+(`TRANSMITTER_SIGNING_KEY`, the PKI's `transmitter-signing.jwks.json`, in the Secret
+`proxy-security` that `make auth-deploy` writes). So a business class is a well-signed message
+valid against the specification, and only the three contract classes break the signature.
+Without the key, no payment class applies (`services/proxy/src/defect_proxy/payment_defects.py`,
+decision 56). Their default rate is 0 until their business rules come (item 21, stage 3).
+
+| Class | Layer | Applies to | What changes | Variants |
+|---|---|---|---|---|
+| `bad-signature` | contract | every signed response | The signature does not verify: rule `signature.valid` | `corrupted` (a character of the signature changed), `other-key` (another key, same `kid`), `unknown-kid`, `alg-none` (no signature) |
+| `wrong-claims` | contract | every signed response | One claim does not hold: rule `signature.claims` | `aud`, `iss` (another organisation), `iat` (an hour earlier), `jti` (one the proxy already served) |
+| `unsigned-response` | contract | every signed response | The message as plain JSON, `application/json`: rule `signature.present` | `json` |
+| `idempotency-ignored` | business | a `POST /pix/payments` sent again with a key the proxy answered 201 | Answered as a new payment: another `paymentId`, `RCVD`, now | `new-payment` |
+| `idempotency-conflict-accepted` | business | 422 `ERRO_IDEMPOTENCIA` of a payment | A 201 of a payment received, built from the request's message and the consent the proxy saw served (its `debtorAccount`) | `accepted` |
+| `payment-diverges-accepted` | business | 422 `PAGAMENTO_DIVERGENTE_CONSENTIMENTO` | The same 201 (with the request's diverging amount) | `accepted` |
+| `pending-approval-paid` | business | 422 `CONSENTIMENTO_PENDENTE_AUTORIZACAO` (a consent `PARTIALLY_ACCEPTED`) | The same 201 | `accepted` |
+| `consent-not-consumed` | business | a payment consent read `CONSUMED` | Read as `AUTHORISED` | `authorised` |
+| `status-regression` | business | a payment read after a later status was served | A status before the last one served | `poll-back` (`RCVD` after `ACCP`, `ACCP` after `ACSC`), `after-cancel` (`SCHD` after the cancellation's `CANC`) |
+| `cancellation-wrongly-accepted` | business | 422 `PAGAMENTO_NAO_PERMITE_CANCELAMENTO` | The payment's last read with `CANC` and its `cancellation` (200), or the consent's 202 | `payment`, `consent` |
+| `settlement-not-reflected` | business | the Accounts responses of a settled payment's debtor account | Balances: `availableAmount` plus the payment's amount. Transactions: the payment's `PIX` debit left out. The two agree, so it is not an `inconsistent-balance` | `balance`, `history` |
+
+`settlement-not-reflected` is not drawn on an exchange of its own. It is drawn when a payment is
+first served as settled (`ACSC`), with the key of that read and the class name, and from then on
+every balances or transactions response of the debtor's account is changed and labelled. The
+proxy finds the account by the branch and number the accounts listing served earlier in the
+walk; one it never saw listed is left alone.
+
+What the classes need, the proxy remembers as it serves, in its run: the statuses served per
+payment, the last payment and payment consent served, the idempotency keys answered 201, the
+`jti` served, the accounts listed and the hidden settlements. It asks the transmitter for
+nothing: an extra call would count against the Accounts limits (decision 45).
 
 ## Limit classes
 
@@ -95,6 +131,10 @@ class is picked with probability equal to its rate where it applies. The rates o
 that can apply to the same route must add up to at most 1 (each class names its routes; the
 contract classes apply to all). A second hash, with the class name added, picks the field or variant.
 
+On the Payments API the key is the method, the route and the route's occurrence in the run
+instead (decision 56): its consents and payments get new ids in every run, so a key with the
+path would draw differently each time, while the walk calls the routes in the same order.
+
 `DEFECT_RATES` overrides rates as JSON, for example `{"invalid-format": 0.1, "consent-not-enforced": 0}`.
 
 ## Labels
@@ -126,6 +166,7 @@ on `POST /_proxy/flush` and at shutdown. A failed write keeps the records for th
 | `RUN_ID` | generated | Label prefix |
 | `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `LABELS_BUCKET`, `AWS_REGION` | SeaweedFS, `lakehouse` | Label store (`labels-credentials` Secret) |
 | `LABELS_FLUSH_SECONDS` | `5` | Write interval |
+| `TRANSMITTER_SIGNING_KEY` | `/security/transmitter-signing.jwks.json` | The transmitter's signing key (Secret `proxy-security`), for the payment classes |
 
 The proxy also writes the server's PCM report of every exchange, next to the labels
 (`s3://lakehouse/pcm/server/run=<run_id>/`, [telemetry.md](telemetry.md)).
@@ -143,7 +184,11 @@ point back at the proxy and pagination stays behind it.
   - the rates hold over 20,000 draws;
   - each limit class and variant refuses from the request it names, per test case, and its
     refusals keep the specs (`tests/test_limits.py`);
-  - the label sink survives a failed write.
+  - the label sink survives a failed write;
+  - the payment classes' draw key, rates, memory and the cases the walk in process does not
+    reach (`tests/test_payment_defects.py`). The validator's tests run each payment class over
+    the whole walk: each contract class found by its signature rule, each business class
+    passing the contract.
 - `make proxy-smoke` walks the seeded resources through the proxy in the cluster and reads the
   labels back from SeaweedFS. Every call must have its label (by interaction id), and at least
   one call must carry a defect.

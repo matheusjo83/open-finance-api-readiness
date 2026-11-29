@@ -14,16 +14,23 @@ from defect_proxy.selection import parse_rates
 
 from .conftest import only, zero_rates
 
-CONTRACT = ["missing-required-field", "invalid-format", "missing-interaction-id", "undeclared-field"]
+CONTRACT = ["missing-required-field", "invalid-format", "missing-interaction-id", "undeclared-field",
+            "bad-signature", "wrong-claims", "unsigned-response"]
 BUSINESS = ["inconsistent-balance", "broken-pagination", "consent-not-enforced", "transaction-outside-window",
             "broken-extension-history", "extension-not-reflected", "permission-rule-ignored", "wrong-permission-error",
-            "permissions-not-trimmed", "pending-resource-served", "multiple-approval-ignored"]
+            "permissions-not-trimmed", "pending-resource-served", "multiple-approval-ignored",
+            # The Payments API's (decision 56).
+            "idempotency-ignored", "idempotency-conflict-accepted", "payment-diverges-accepted", "pending-approval-paid",
+            "consent-not-consumed", "status-regression", "cancellation-wrongly-accepted", "settlement-not-reflected"]
 # The rule each contract class must trip (it may trip others too).
 EXPECTED_RULE = {
     "missing-required-field": "schema.body",
     "invalid-format": "schema.body",
     "missing-interaction-id": "interaction-id.echo",
     "undeclared-field": "strict.undeclared-field",
+    "bad-signature": "signature.valid",
+    "wrong-claims": "signature.claims",
+    "unsigned-response": "signature.present",
 }
 
 
@@ -136,6 +143,24 @@ def test_business_defects_pass_the_contract(defect_id, validate):
     injected = [r for r, label in result.joined() if label["defect_class"] == defect_id]
     assert injected, f"{defect_id} never applied in the walk"
     assert all(not r["findings"] for r, _ in result.joined())
+
+
+PAYMENT_CONTRACT = ["bad-signature", "wrong-claims", "unsigned-response"]
+PAYMENT_BUSINESS = BUSINESS[BUSINESS.index("idempotency-ignored"):]
+
+
+@pytest.mark.parametrize("seed", [42, 7])
+def test_payment_classes_together_keep_the_layers_apart(seed, validate):
+    """All the payment classes on at once (as in a campaign): a jti repeated by wrong-claims is
+    one the walk saw signed, not one served as JSON by unsigned-response."""
+    rates = {**zero_rates(), **{c: 0.1 for c in PAYMENT_CONTRACT}, **{c: 0.15 for c in PAYMENT_BUSINESS},
+             "settlement-not-reflected": 1.0}
+    result = validate(rates, seed=seed)
+    seen = set()
+    for r, label in result.joined():
+        seen.add(label["defect_class"])
+        assert bool(r["findings"]) == (label["defect_class"] in PAYMENT_CONTRACT), (label, r["findings"])
+    assert set(PAYMENT_CONTRACT) <= seen and "settlement-not-reflected" in seen
 
 
 def test_default_rates_contract_layer_is_exact(validate):
