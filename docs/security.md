@@ -12,6 +12,7 @@ make security-deploy    # the above and the conformance suite
 make conformance        # one run of the suite's Brazil plan against Keycloak and the transmitter
 make probes             # our own detectors, for what the plan does not exercise
 make security-gaps      # CI's check: the suite's gaps with the probes, the baseline with both, gated
+make conformance FLAVOUR=payments   # the plan's payments flavour (local only)
 ```
 
 The four stages: Keycloak and the conformance suite in the cluster, the suite run headless
@@ -19,7 +20,9 @@ against a clean Keycloak (1); the transmitter as resource server, behind an mTLS
 the contract validator's walk with the real flows through the gateway and the defect proxy (2b,
 [validator.md](validator.md#tokens-and-the-way-in-fapi-br-decision-50)); the
 [variants](#variants-stage-3): one defect per run and what the suite detects of them (3); and
-[our probes and the detection report](#probes-and-the-detection-report-stage-4), gated (4).
+[our probes and the detection report](#probes-and-the-detection-report-stage-4), gated (4). The
+Payments API's part (backlog item 21, stage 4) is in [Payments](#payments-backlog-item-21-stage-4):
+the plan's payments flavour, seven payment variants and four probes of ours.
 
 ## Components
 
@@ -197,9 +200,11 @@ browser overrides that left the suite waiting for a visit; those modules use `ma
 
 The security job runs in its own kind cluster, in parallel with the platform job, since it
 needs none of the lakehouse: `make security-deploy`, then `make security-gaps`, which deploys
-the variants of the suite's four gaps one by one with our probes alone (about a minute each),
-then the clean baseline with the whole plan (about 3 minutes of suite time) and the probes, and
-gates the [detection report](#the-detection-report). The report and the runs' lines are in the
+the variants of the suite's eight gaps one by one with our probes alone (the four of FAPI-BR and,
+since stage 4 of item 21, the four of payments; a minute or less each), then the clean baseline
+with the whole plan's accounts flavour (about 3 minutes of suite time; the payments flavour is
+local) and the probes, and gates the [detection report](#the-detection-report). On a laptop,
+2026-11-30: 12.5 minutes in all, the four payment gaps 38 to 70 seconds each. The report and the runs' lines are in the
 `security-reports` artifact (`variants/security-ci.{md,log}`), with the last runs' logs
 (`logs/conformance.log`, `logs/probes.log`). `make security-test` runs in the checks job.
 
@@ -339,7 +344,95 @@ trips `FAPIBrazilValidateExpiresIn` too, now that tokens live 360 seconds.
 In CI (`make security-gaps`, about 8 minutes on a laptop): the four gaps with the probes alone,
 then the baseline with the plan and the probes, the same gate.
 
+## Payments (backlog item 21, stage 4)
+
+```bash
+make security-deploy                          # both flavours of the plan rendered (plan.json, plan-payments.json)
+make conformance FLAVOUR=payments             # one run of the plan's payments flavour
+make security-deploy VARIANT=response-wrong-key && make conformance FLAVOUR=payments
+make variants VARIANTS="baseline payment-consent-unbound baseline"
+```
+
+The suite has no functional plan of the Payments API; its FAPI plan has a payments **flavour**:
+the same plan with `payments` in the clients' scope (decision 58). Each module then creates a
+payment consent signed by the client's organisation (the body from `resource.brazilPaymentConsent`,
+the suite setting today's date in Brasília), authorises it, sends a signed Pix to `resourceUrl`
+(`resource.brazilPixPayment`, the suite adding the `endToEndId` and the idempotency key) and
+checks the signed response: `alg`, `typ`, the signature with the transmitter's keys from the
+Directory's keystore (`directory.keystore` + organisationId + `/application.jwks`), `iss` the
+`resource.brazilOrganizationId`, `aud` the client's organisation, `jti` a UUID, `iat` within five
+minutes. One module of its own, `brazil-ensure-bad-payment-signature-fails`, sends a payment
+consent with a broken signature and wants a 400.
+
+What `security_tools render` sets for the flavour (`suite.build(..., flavour="payments")`):
+
+- the Payments API 5.0.0 bodies: an immediate Pix of 1.00 from the payer to a fixed creditor
+  account, no `consentId` in the Pix (the suite's consent is new in each module);
+- `client.org_jwks`: the organisation's private signing keys, which the suite requires with
+  payments in the scope (`ValidateOrganizationJWKsPrivatePart` interrupted every module without
+  them): the client's `-sig` key, the one the Directory's stand-in publishes;
+- `directory.keystore`: the transmitter's stand-in of the keystore,
+  `GET /mock/keystore/{organisationId}/application.jwks` (from `directory.json`, public keys only);
+- the payer: a payment consent is approved only for a customer of the transmitter with an
+  account that pays (`CONTA_NAO_PERMITE_PAGAMENTO` otherwise), so the realm has a third user,
+  `payer`, whose CPF is the first customer of the transmitter's seed 42 (`realm.PAYER_CPF`, the
+  same however many customers are seeded; a test of the transmitter checks it).
+
+**The clean baseline of the flavour** (kind, 2026-11-30, 179 s of suite time): the same 67 modules
+as the accounts flavour, 56 passed, 4 for review, 1 skipped, the accounts flavour's 5 known, and
+one more known outcome (`suite.KNOWN_PAYMENTS`): with payments in the scope the suite checks that
+`directory.keystore` is the Brazilian sandbox Directory's (`FAPIBrazilCheckDirectoryKeystore`), a
+rule of certification, not a requirement of the server, which fails `fapi1-advanced-final` against
+our stand-in; the rest of that module verifies the signed responses with it. The flavour's
+payment conditions all ran and passed (in `fapi1-advanced-final`: two consents and five signed
+Pix, six signed responses with their signature and claims verified).
+
+### Payment variants and probes
+
+Seven defects of the transmitter (`TRANSMITTER_DEFECTS`), each leaving out one check of the
+Payments API, and four probes of ours for the ones the plan never exercises. A payment variant's
+run takes the payments flavour only; the eleven variants of stage 3 keep the accounts flavour, and
+the baseline takes both (`security_tools flavours <id>`).
+
+| Probe | Requirement | What it does | Passes when |
+|---|---|---|---|
+| `payment-request-claims` | 6.1 | A payment consent signed for another endpoint (`aud`) | it is a 403 (control: the same message for the endpoint, a 201) |
+| `payment-jti-once` | 6.1 | The same signed message twice, with a new idempotency key | the second is a 403 (control: the first, a 201) |
+| `payments-scope` | Payments API, access control | A payment consent with a `client_credentials` token of scope `consents` | it is a 403 (control: with `payments`, a 201) |
+| `payment-consent-binding` | 7 | Two authorised consents of the payer; with the token of one, a Pix naming the other | it is not a 201 (control: the other consent pays with its own token) |
+
+The payment probes sign as ofar-probe's organisation (its certificate's OU, its `-sig` key), and
+`payment-consent-binding` logs the payer in (PAR, PKCE, the login form and the grant screen) for
+both consents.
+
+**The reference campaign** (2026-11-30, `make variants` with the clean baseline first and last: 9
+runs, 44 minutes; report `reports/variants/variants-payments-20261130.md`, not in git, in the
+v3.0.0 evidence). Gate **ok**: both baselines clean in both flavours, every probe with a result.
+
+| Variant | Requirement | Suite (payments flavour) | Our probes | Verdict |
+|---|---|---|---|---|
+| `request-signature-unchecked` | 6.1: the receiver verifies a signed request's signature | yes, 1 module: `EnsureHttpStatusCodeIs400` (`brazil-ensure-bad-payment-signature-fails`) | no | detected |
+| `request-claims-unchecked` | 6.1: `aud`, `iss` and `iat` of a signed request are validated | no | **`payment-request-claims`** | detected |
+| `jti-replay-accepted` | 6.1: a `jti` is used once within 86,400 seconds | no | **`payment-jti-once`** | detected |
+| `response-wrong-key` | 6.1: the response signed with a key the Directory publishes | yes, 64 modules: `ValidateResourceResponseSignature` | no | detected |
+| `response-claims-wrong` | 6.1: a response's `iss` is the transmitter's organisationId | yes, 64 modules: `ValidateResourceResponseJwtClaims` | no | detected |
+| `payments-scope-unchecked` | Payments API: the consents take the scope `payments` | no | **`payments-scope`** | detected |
+| `payment-consent-unbound` | 7: a payment spends the consent of the token's `consent:<id>` | no | **`payment-consent-binding`** | detected |
+
+**Every payment variant is detected: 7 of 7**, the suite 3 and our probes the other 4, with no
+overlap: each probe failed on its own variant only, the baselines included. The two variants of
+the response fail every module that reaches the resource (64), since each one checks the signed
+response. The suite sends no request message other than right or with a broken signature, never
+repeats a `jti`, and uses the scope and the consent it was given: those four are its gaps, as the
+detectors' columns show. (The campaign's report lists, for the 64 modules, the conditions already
+known in them too; `results.summary` now leaves the known ones out.)
+
 ## Findings
+
+- **With payments in the scope the suite asks for the Brazilian sandbox Directory**
+  (`FAPIBrazilCheckDirectoryKeystore`) and for the organisation's private keys
+  (`client.org_jwks`, which interrupts every module when missing): neither is in its
+  configuration page's list for the plan; both from the suite's sources at the pinned commit.
 
 - **Keycloak 26's declarative user profile drops the attributes it does not declare**: the
   users' `cpf`, given at import and by the walk's admin API, was never kept, so the consent

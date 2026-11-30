@@ -11,12 +11,15 @@ Order of the checks: the token, x-fapi-interaction-id, the content type, the sig
 BAD_SIGNATURE), the claims (403 INVALID_CLIENT), x-idempotency-key, then the message (422).
 Successful answers and 422s are signed JWTs for the caller's organisation; the other errors are
 the JSON ResponseError.
+
+The security layer's defects of this API (security.py, `defects`) each leave one check out.
 """
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 
 from fastapi import FastAPI, Request
@@ -49,6 +52,7 @@ class Context:
     fapi_caller: Callable
     headers: Callable
     origin: Callable  # the caller's organisation
+    defects: frozenset[str] = field(default_factory=frozenset)
 
 
 def fmt(moment: datetime) -> str:
@@ -61,8 +65,16 @@ def register(app: FastAPI, ctx: Context) -> None:
     def link(path: str) -> str:
         return f"{ctx.link_base}{path}"
 
+    # response-wrong-key: a key of the same kid that the Directory does not publish;
+    # response-claims-wrong: an iss that is not the transmitter's organisation.
+    signer = ctx.signer
+    if "response-wrong-key" in ctx.defects:
+        signer = jws.Signer.generate(signer.organisation_id, signer.kid)
+    if "response-claims-wrong" in ctx.defects:
+        signer = jws.Signer(str(uuid.uuid4()), signer.kid, signer.key)
+
     def signed(request: Request, body: dict, status: int) -> Response:
-        token = ctx.signer.sign(body, ctx.origin(request), clock())
+        token = signer.sign(body, ctx.origin(request), clock())
         return Response(token, status_code=status, headers=ctx.headers(request), media_type=JWT)
 
     def refused(request: Request, refusal: Refusal) -> Response:
@@ -83,7 +95,7 @@ def register(app: FastAPI, ctx: Context) -> None:
         audiences.add(f"{request.url.scheme}://{request.url.netloc}{path}")
         try:
             payload = jws.verify(token, ctx.directory, ctx.origin(request), audiences, clock(), ctx.replays,
-                                 client_of(request, caller))
+                                 client_of(request, caller), ctx.defects)
         except jws.BadSignature as exc:
             raise ctx.error(400, "BAD_SIGNATURE", "Assinatura inválida", str(exc)) from None
         except jws.InvalidClaims as exc:
@@ -265,6 +277,11 @@ def register(app: FastAPI, ctx: Context) -> None:
         body = await message(request, caller)
         key, client, now = idempotency_key(request), client_of(request, caller), clock()
         data = body.get("data")
+        if "payment-consent-unbound" in ctx.defects:
+            # The message's consentId, not the token's, names the consent paid.
+            named = data[0].get("consentId") if isinstance(data, list) and data and isinstance(data[0], dict) else None
+            other = store.consent(named, now) if isinstance(named, str) else None
+            consent = other or consent
         try:
             earlier = store.remembered("POST /pix/payments", client, key, data, now)
             if earlier is not None:

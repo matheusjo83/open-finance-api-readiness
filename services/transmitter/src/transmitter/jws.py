@@ -63,6 +63,8 @@ class Directory:
     """organisationId -> its signing keys by kid (the Directory's stand-in)."""
 
     keys: dict[str, dict[str, object]] = field(default_factory=dict)
+    # The public JWKS as published (the keystore's application.jwks of each organisation).
+    published: dict[str, dict] = field(default_factory=dict)
 
     @classmethod
     def from_jwks(cls, entries: dict[str, dict]) -> Directory:
@@ -79,6 +81,8 @@ class Directory:
         found = {k["kid"]: jwt.PyJWK(k).key for k in jwks.get("keys", [])
                  if k.get("use", "sig") == "sig" and k.get("alg", ALGORITHM) == ALGORITHM}
         self.keys.setdefault(organisation, {}).update(found)
+        public = [{k: v for k, v in key.items() if k not in ("d", "p", "q", "dp", "dq", "qi")} for key in jwks.get("keys", [])]
+        self.published.setdefault(organisation, {"keys": []})["keys"].extend(public)
 
     def key(self, organisation: str, kid: str | None):
         return self.keys.get(organisation, {}).get(kid)
@@ -135,10 +139,20 @@ def header(token: str) -> dict:
 
 
 def verify(token: str, directory: Directory, issuer: str, audiences: Iterable[str], now: datetime,
-           replays: Replays | None = None, client: str | None = None) -> dict:
+           replays: Replays | None = None, client: str | None = None, skip: frozenset[str] = frozenset()) -> dict:
     """The payload of a request signed by `issuer` (the caller's organisation) for one of
-    `audiences` (the endpoint's URLs). The signature first, then the claims."""
+    `audiences` (the endpoint's URLs). The signature first, then the claims. `skip`: the security
+    layer's defects that leave a check out (`request-signature-unchecked`,
+    `request-claims-unchecked`, `jti-replay-accepted`; security.py)."""
     head = header(token)
+    if "request-signature-unchecked" in skip:
+        try:
+            payload = jwt.decode(token, options={"verify_signature": False})
+        except jwt.PyJWTError as exc:
+            raise BadSignature(f"the body is not a JWS: {exc}") from None
+        if not isinstance(payload, dict):
+            raise BadSignature("the payload is not a JSON object")
+        return _claims(payload, head, issuer, audiences, now, replays, client, skip)
     if head.get("alg") != ALGORITHM:
         raise BadSignature(f"the message is not signed with {ALGORITHM}")
     key = directory.key(issuer, head.get("kid"))
@@ -152,6 +166,13 @@ def verify(token: str, directory: Directory, issuer: str, audiences: Iterable[st
         raise BadSignature(f"the signature does not verify: {exc}") from None
     if not isinstance(payload, dict):
         raise BadSignature("the payload is not a JSON object")
+    return _claims(payload, head, issuer, audiences, now, replays, client, skip)
+
+
+def _claims(payload: dict, head: dict, issuer: str, audiences: Iterable[str], now: datetime,
+            replays: Replays | None, client: str | None, skip: frozenset[str]) -> dict:
+    if "request-claims-unchecked" in skip:
+        return _replay(payload, issuer, now, replays, client, skip)
     missing = [c for c in CLAIMS if c not in payload]
     if missing:
         raise InvalidClaims(f"missing claims: {', '.join(missing)}")
@@ -166,7 +187,14 @@ def verify(token: str, directory: Directory, issuer: str, audiences: Iterable[st
         raise InvalidClaims("iat is not within 60 seconds of the transmitter's clock")
     if not (isinstance(payload["jti"], str) and UUID4_RE.match(payload["jti"])):
         raise InvalidClaims("jti must be a version 4 UUID")
-    if replays is not None and not replays.first_use(client or issuer, payload["jti"], now):
+    return _replay(payload, issuer, now, replays, client, skip)
+
+
+def _replay(payload: dict, issuer: str, now: datetime, replays: Replays | None, client: str | None,
+            skip: frozenset[str]) -> dict:
+    jti = payload.get("jti")
+    if (replays is not None and "jti-replay-accepted" not in skip and isinstance(jti, str)
+            and not replays.first_use(client or issuer, jti, now)):
         raise InvalidClaims("jti was already used by the client")
     return payload
 

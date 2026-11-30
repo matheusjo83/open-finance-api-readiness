@@ -236,6 +236,8 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
     def via_gateway(request: Request) -> bool:
         return GATEWAY_HEADER in request.headers
 
+    caller_defects = verifier.defects if verifier is not None else frozenset()
+
     def fapi_caller(request: Request, scope: str) -> Caller | None:
         """The checked caller of a request through the gateway (None for the stand-ins). A
         token that does not check is a 401; one without the scope the endpoint needs, a 403."""
@@ -248,7 +250,7 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
             caller = verifier.check(token, request.headers.get(CERT_HEADER))
         except Refused as exc:
             raise ApiError(401, "NAO_AUTORIZADO", "Não autorizado", f"Token recusado: {exc}.") from None
-        if scope not in caller.scopes:
+        if scope not in caller.scopes and not (scope == "payments" and "payments-scope-unchecked" in caller_defects):
             raise ApiError(403, "PERMISSAO_INSUFICIENTE", "Escopo insuficiente", f"O token não tem o escopo {scope}.")
         return caller
 
@@ -660,6 +662,15 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
                 consent.approvals.append(cpf)
         return {"consentId": consent_id, "status": consent.status}
 
+    @app.get("/mock/keystore/{organisation_id}/application.jwks")
+    def keystore(organisation_id: str):
+        """The Directory's keystore stand-in: an organisation's public signing keys, where the
+        conformance suite's payments flavour fetches the transmitter's (`directory.keystore`)."""
+        published = ctx_directory.published.get(organisation_id)
+        if published is None:
+            return JSONResponse({"error": "unknown organisation"}, status_code=404)
+        return published
+
     @app.get("/mock/seed")
     def seed_listing():
         return {
@@ -690,10 +701,12 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
                 raise ApiError(401, "NAO_AUTORIZADO", "Não autorizado", "Certificado do cliente ausente.") from None
         return request.headers.get(ORIGIN_HEADER) or DEFAULT_RECEIVER
 
+    ctx_directory = directory or jws.Directory()
     payments_api.register(app, payments_api.Context(
-        store=payment_store, signer=signer, directory=directory or jws.Directory(), replays=jws.Replays(),
+        store=payment_store, signer=signer, directory=ctx_directory, replays=jws.Replays(),
         clock=clock, link_base=LINK_BASE, audiences=audiences, error=ApiError, interaction_id=interaction_id,
-        require_bearer=require_bearer, fapi_caller=fapi_caller, headers=headers, origin=origin))
+        require_bearer=require_bearer, fapi_caller=fapi_caller, headers=headers, origin=origin,
+        defects=verifier.defects if verifier is not None else frozenset()))
 
     instance = str(uuid.uuid4())
 

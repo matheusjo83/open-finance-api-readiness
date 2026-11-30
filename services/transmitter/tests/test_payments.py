@@ -382,3 +382,14 @@ def test_the_balance_must_cover_the_payment_from_its_settlement_on():
     assert account.available_amount == Decimal("510.00")
     assert lowest_balance(account, datetime(2026, 11, 16, 12, tzinfo=timezone.utc)) == Decimal("10.00")
     assert lowest_balance(account, datetime(2026, 11, 16, 21, tzinfo=timezone.utc)) == Decimal("510.00")
+
+
+def test_the_security_layers_payer_is_the_first_customer_of_seed_42(today):
+    """services/security's realm.PAYER_CPF: the suite's payments flavour and the payment probes
+    log in as this customer, whose consents are approved only with an account that pays."""
+    from transmitter import dataset as ds
+    for customers in (5, 20, 50):
+        data = ds.build(42, today, customers, 3)
+        payer = data.customers[0]
+        assert payer.cpf == "19600133867"
+        assert any(a.type == "CONTA_DEPOSITO_A_VISTA" and a.approvals == 1 for a in data.accounts_of(payer.cpf))
