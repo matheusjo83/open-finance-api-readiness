@@ -41,7 +41,9 @@ concurrency:
 jobs:
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # 15: the job ran 585 s on main (1046cd4) and hit 10 minutes on PR #50, most of it the jobs'
+    # tests (about 390 s), which v3.1.0 brings back under 300 s (backlog).
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
 
