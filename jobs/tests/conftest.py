@@ -34,15 +34,34 @@ def spark():
     session.stop()
 
 
+def local(spark, df):
+    """df's rows as a local relation: no lineage to plan again, no entry in the cache."""
+    return spark.createDataFrame(df.collect(), df.schema)
+
+
+@pytest.fixture(autouse=True)
+def _clear_cache(request):
+    """The builds a test makes of its own (with a changed contract layer) leave their caches."""
+    yield
+    if "spark" in request.fixturenames or "runs" in request.fixturenames:
+        from pyspark.sql import SparkSession
+
+        active = SparkSession.getActiveSession()
+        if active is not None:
+            active.catalog.clearCache()
+
+
 class Run:
     def __init__(self, spark, name: str) -> None:
         source = f"{RUNS}/{{}}/run={name}/"
-        self.exchanges = spark.read.schema(EXCHANGE_SCHEMA).json(source.format("exchanges"))
-        self.contract = spark.read.schema(CONTRACT_SCHEMA).json(source.format("contract"))
-        self.labels = spark.read.json(source.format("labels"))
-        # Cached: the tests run many actions over the same small tables.
-        self.tables = {name: df.cache() for name, df in build(self.exchanges, self.contract).items()}
-        self.labels = self.labels.cache()
+        self.exchanges = local(spark, spark.read.schema(EXCHANGE_SCHEMA).json(source.format("exchanges")))
+        self.contract = local(spark, spark.read.schema(CONTRACT_SCHEMA).json(source.format("contract")))
+        self.labels = local(spark, spark.read.json(source.format("labels")))
+        # Materialised as local data, not cached: the tests run many actions over the same small
+        # tables, and every cached DataFrame of the session is compared with every plan the
+        # session makes, so a cache per table of fifteen runs made the planning crawl (decision 57).
+        self.tables = {name: local(spark, df) for name, df in build(self.exchanges, self.contract).items()}
+        spark.catalog.clearCache()  # what build() cached for its rules
         self.checks = [r.asDict() for r in self.tables["business_checks"].collect()]
         self.label_of = {r["interaction_id"]: r.asDict() for r in self.labels.collect()}
 

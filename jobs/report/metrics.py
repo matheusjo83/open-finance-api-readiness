@@ -23,11 +23,15 @@ from typing import Any
 from pyspark.sql import DataFrame
 from pyspark.sql import functions as F
 
-CONTRACT_CLASSES = ["missing-required-field", "invalid-format", "missing-interaction-id", "undeclared-field"]
+CONTRACT_CLASSES = ["missing-required-field", "invalid-format", "missing-interaction-id", "undeclared-field",
+                    "bad-signature", "wrong-claims", "unsigned-response"]
 BUSINESS_CLASSES = ["inconsistent-balance", "broken-pagination", "consent-not-enforced", "transaction-outside-window",
                     "broken-extension-history", "extension-not-reflected", "permission-rule-ignored",
                     "wrong-permission-error", "permissions-not-trimmed", "pending-resource-served",
-                    "multiple-approval-ignored"]
+                    "multiple-approval-ignored", "idempotency-ignored", "idempotency-conflict-accepted",
+                    "payment-diverges-accepted", "pending-approval-paid", "consent-not-consumed", "status-regression",
+                    "cancellation-wrongly-accepted", "settlement-not-reflected"]
+CONTRACT_PREFIXES = ("schema.", "interaction-id.", "strict.", "signature.")
 LAYER_OF = {**{c: "contract" for c in CONTRACT_CLASSES}, **{c: "business" for c in BUSINESS_CLASSES}}
 # The classes each rule is meant to find (precision per rule). The schema rules for status,
 # content type and operation aim at no class in particular: any contract defect counts.
@@ -50,6 +54,19 @@ TARGETS = {
     "consent.permissions-granted": ["permissions-not-trimmed"],
     "accounts.listed": ["pending-resource-served"],
     "consent.renewal-approvals": ["multiple-approval-ignored"],
+    # The Payments API (decision 57). A message served as JSON where a signed one is declared
+    # breaks the content type too; a key's conflict accepted is a payment diverging from its consent.
+    "signature.present": ["unsigned-response"],
+    "signature.valid": ["bad-signature"],
+    "signature.claims": ["wrong-claims"],
+    "payment.idempotent-repeat": ["idempotency-ignored"],
+    "payment.idempotency-conflict": ["idempotency-conflict-accepted"],
+    "payment.matches-consent": ["payment-diverges-accepted", "idempotency-conflict-accepted"],
+    "payment.consent-authorised": ["pending-approval-paid"],
+    "payment.consent-consumed": ["consent-not-consumed"],
+    "payment.status-order": ["status-regression"],
+    "payment.cancellation-allowed": ["cancellation-wrongly-accepted"],
+    "payment.settlement-reflected": ["settlement-not-reflected"],
 }
 CLEAN = "clean"
 Z = 1.959964  # 95 %
@@ -128,7 +145,7 @@ def compute(agg: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         flagged = sum(counts.get(rule, 0) for counts in matrix.values())
         true = sum(matrix.get(c, {}).get(rule, 0) for c in targets)
         p, lo, hi = wilson(true, flagged)
-        rules.append({"rule": rule, "layer": "contract" if rule.startswith(("schema.", "interaction-id.", "strict."))
+        rules.append({"rule": rule, "layer": "contract" if rule.startswith(CONTRACT_PREFIXES)
                       else "business", "targets": ",".join(targets), "flagged": flagged, "true_positives": true,
                       "precision": p, "precision_low": lo, "precision_high": hi})
 

@@ -26,7 +26,12 @@ from .conftest import SPECS, load_specs, make_transmitter, make_walker, NOW, pro
 BUSINESS = ["inconsistent-balance", "broken-pagination", "consent-not-enforced", "transaction-outside-window",
             "broken-extension-history", "extension-not-reflected", "permission-rule-ignored", "wrong-permission-error",
             "permissions-not-trimmed", "pending-resource-served", "multiple-approval-ignored"]
-SCENARIOS = {"clean": zero_rates(), "default": parse_rates(None), **{d: only(d) for d in BUSINESS}}
+# The Payments API's business classes, all at once (decision 57): they apply to exchanges of their
+# own, so one run holds them all (eight runs more would cost the tests a minute and a half).
+PAYMENTS = ["idempotency-ignored", "idempotency-conflict-accepted", "payment-diverges-accepted", "pending-approval-paid",
+            "consent-not-consumed", "status-regression", "cancellation-wrongly-accepted", "settlement-not-reflected"]
+SCENARIOS = {"clean": zero_rates(), "default": parse_rates(None), **{d: only(d) for d in BUSINESS},
+             "payments": {**zero_rates(), **{d: 1.0 for d in PAYMENTS}}}
 
 
 def export(directory: Path, name: str, rates: dict[str, float], specs) -> dict:

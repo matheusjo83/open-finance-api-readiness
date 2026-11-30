@@ -4,6 +4,7 @@ classes over the whole walk, each found by its rule or passing the contract, are
 tests."""
 
 import asyncio
+import json
 import random
 from decimal import Decimal
 
@@ -12,8 +13,8 @@ import pytest
 
 from defect_proxy.catalogue import BY_ID, Exchange
 from defect_proxy.jws import Signer, decode, unsigned
-from defect_proxy.payment_defects import Hidden, Memory, settlement_follow_up
-from defect_proxy.selection import parse_rates, request_key
+from defect_proxy.payment_defects import PAYMENT_CATALOGUE, Hidden, Memory, settlement_follow_up
+from defect_proxy.selection import parse_rates, request_key, route_total
 
 PAYMENTS = "/open-banking/payments/v5"
 ACCOUNTS = "/open-banking/accounts/v2"
@@ -45,11 +46,35 @@ def test_a_payment_route_draws_by_its_occurrence_not_its_ids():
 
 
 def test_the_rates_of_a_payment_route_add_up_to_one():
-    assert parse_rates('{"bad-signature": 0.5, "wrong-claims": 0.5}')["bad-signature"] == 0.5
+    off = {c: 0 for c in ("unsigned-response", "idempotency-ignored", "idempotency-conflict-accepted",
+                          "payment-diverges-accepted", "pending-approval-paid", "consent-not-consumed",
+                          "status-regression", "cancellation-wrongly-accepted")}
+    assert parse_rates(json.dumps({**off, "bad-signature": 0.5, "wrong-claims": 0.5}))["bad-signature"] == 0.5
     with pytest.raises(ValueError, match="payments"):
-        parse_rates('{"bad-signature": 0.6, "wrong-claims": 0.5}')
-    assert all(rate == 0 for name, rate in parse_rates(None).items()
-               if name in {"bad-signature", "idempotency-ignored", "settlement-not-reflected"})
+        parse_rates(json.dumps({**off, "bad-signature": 0.6, "wrong-claims": 0.5}))
+
+
+def test_the_classes_of_a_payment_request_count_once(signer):
+    """The four classes of POST /pix/payments never apply to one response: their rates count once,
+    at the highest (stage 3's defaults: 0.5 each)."""
+    rates = parse_rates(None)
+    assert route_total(rates, "payments.create") == pytest.approx(0.06 + 0.5)
+    assert all(rates[c] == 0.5 for c in ("idempotency-ignored", "idempotency-conflict-accepted",
+                                         "payment-diverges-accepted", "pending-approval-paid"))
+    with pytest.raises(ValueError, match="payments.create"):
+        parse_rates('{"pending-approval-paid": 0.95}')
+    examples = {"payments.create": [exchange("payments.create", f"{PAYMENTS}/pix/payments", status=s, message=m,
+                                             memory=Memory(signer=signer), method="POST")
+                                    for s, m in ((201, claims(data=[{"paymentId": "P"}])),
+                                                 (422, claims(errors=[{"code": "ERRO_IDEMPOTENCIA"}])),
+                                                 (422, claims(errors=[{"code": "PAGAMENTO_DIVERGENTE_CONSENTIMENTO"}])),
+                                                 (422, claims(errors=[{"code": "CONSENTIMENTO_PENDENTE_AUTORIZACAO"}])))]}
+    group = [d for d in PAYMENT_CATALOGUE if d.exclusive == "payments.create"]
+    assert len(group) == 4
+    for ex in examples["payments.create"]:
+        ex.memory.keys["k"] = "P"
+        ex.request_headers["x-idempotency-key"] = "k"
+        assert sum(d.applies(ex) for d in group) <= 1
 
 
 def test_without_the_transmitters_key_no_message_is_changed():

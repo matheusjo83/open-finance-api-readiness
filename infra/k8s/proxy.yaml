@@ -30,7 +30,7 @@ spec:
           imagePullPolicy: Never
           env:
             - { name: UPSTREAM, value: "http://transmitter.ofb.svc" }
-            - { name: DEFECT_SEED, value: "42" }
+            - { name: DEFECT_SEED, value: "218" }
             # Per-class rates as JSON, e.g. {"invalid-format": 0.1}; defaults in docs/defects.md.
             - { name: DEFECT_RATES, value: "" }
             - { name: S3_ENDPOINT, value: "http://seaweedfs-all-in-one.storage.svc:8333" }

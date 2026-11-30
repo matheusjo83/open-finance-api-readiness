@@ -3,7 +3,7 @@
 # and a run id <name>-seed<k>, the transmitter CUSTOMERS customers and COMPANIES companies (the
 # environment, 3 by default); the validator walks it and
 # the business-rules job checks it. Then one report over all the runs, named <name>. The default
-# settings (seed 42, 5 customers, 3 companies, generated run id, default rates) are restored at the end, even
+# settings (seed 218, 5 customers, 3 companies, generated run id, default rates) are restored at the end, even
 # on failure. The optional rates (JSON, the proxy's DEFECT_RATES) apply to every run of the
 # campaign: make focused-campaign passes them.
 # Usage: campaign.sh <seeds> <customers> <name> [rates]
@@ -11,7 +11,7 @@ set -euo pipefail
 
 seeds=$1 customers=$2 name=$3 rates=${4:-} companies=${COMPANIES:-3}
 restore() {
-  kubectl -n ofb set env deploy/proxy DEFECT_SEED=42 RUN_ID- DEFECT_RATES= >/dev/null
+  kubectl -n ofb set env deploy/proxy DEFECT_SEED=218 RUN_ID- DEFECT_RATES= >/dev/null
   kubectl -n ofb set env deploy/transmitter TRANSMITTER_CUSTOMERS=5 TRANSMITTER_COMPANIES=3 >/dev/null
   kubectl -n ofb rollout status deploy/transmitter --timeout=3m >/dev/null
   kubectl -n ofb rollout status deploy/proxy --timeout=3m >/dev/null
