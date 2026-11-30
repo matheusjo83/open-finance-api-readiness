@@ -40,6 +40,12 @@ PROBE_TOKEN_SECONDS = 10
 # Test users of the browser automation: the first approves, the second rejects (suite module
 # fapi1-advanced-final-user-rejects-authentication). Synthetic, like everything else.
 USERS = {"customer1": "customer1-password", "customer2": "customer2-password"}
+# The payer of the suite's payments flavour and of our payment probes (stage 4 of item 21): a
+# payment consent is approved only for a customer of the transmitter with an account that pays,
+# so this user is the first customer of the transmitter's seed 42 (its CPF does not depend on
+# how many customers are seeded; services/transmitter/tests/test_payments.py checks it).
+PAYER = ("payer", "payer-password")
+PAYER_CPF = "19600133867"
 # Scopes the API scopes the well-known document must list (v2.2.0 5.1 item 23) beyond ours.
 PRODUCT_SCOPES = ("accounts", "consents", "resources", "customers", "credit-cards-accounts",
                   "invoice-financings", "financings", "loans", "unarranged-accounts-overdraft",
@@ -193,7 +199,10 @@ def build(manifest: dict, suite_base: str, cpf: str, default_scopes: Path = DEFA
         "users": [{"username": u, "enabled": True, "email": f"{u}@example.com", "emailVerified": True,
                    "firstName": u, "lastName": "OFAR", "attributes": {"cpf": [cpf]},
                    "credentials": [{"type": "password", "value": p, "temporary": False}]}
-                  for u, p in USERS.items()],
+                  for u, p in USERS.items()] + [
+            {"username": PAYER[0], "enabled": True, "email": f"{PAYER[0]}@example.com", "emailVerified": True,
+             "firstName": PAYER[0], "lastName": "OFAR", "attributes": {"cpf": [PAYER_CPF]},
+             "credentials": [{"type": "password", "value": PAYER[1], "temporary": False}]}],
         "components": {
             # The declarative user profile drops attributes it does not declare: `cpf` is
             # declared (admin only), so the consent mapper can send it to the transmitter.

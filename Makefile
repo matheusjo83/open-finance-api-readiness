@@ -291,15 +291,21 @@ auth-deploy: cluster security-render transmitter-deploy
 security-deploy: auth-deploy
 	$(call security_object,secret generic conformance-tls --from-file=tls.crt=$(SECURITY_DIR)/pki/conformance.pem \
 	  --from-file=tls.key=$(SECURITY_DIR)/pki/conformance.key --from-file=ca.pem=$(SECURITY_DIR)/pki/ca.pem)
-	$(call security_object,secret generic conformance-plan --from-file=plan.json=$(SECURITY_DIR)/plan.json)
+	$(call security_object,secret generic conformance-plan --from-file=plan.json=$(SECURITY_DIR)/plan.json \
+	  --from-file=plan-payments.json=$(SECURITY_DIR)/plan-payments.json)
 	$(call security_object,configmap conformance-nginx --from-file=nginx.conf=infra/security/conformance-nginx.conf)
 	sed "s|ofar/config-id: .*|ofar/config-id: \"$(config_id)\"|" infra/k8s/security.yaml | kubectl apply -f -
 	for d in conformance conformance-mongo; do kubectl -n security rollout status deployment/$$d --timeout=6m; done
 
 # One run of the conformance suite's Brazil plan against Keycloak (infra/k8s/conformance-run.yaml).
+# FLAVOUR: accounts (the Accounts API as the resource) or payments (signed payment consents and
+# Pix payments; suite.py).
+FLAVOUR ?= accounts
 conformance: security-image
 	kubectl -n security delete job conformance-run --ignore-not-found --wait
 	sed -e "s|\"PLAN_NAME\"|\"$$(cat $(SECURITY_DIR)/plan-name.txt)\"|" \
+	  -e "s|/plan/PLAN_FILE|/plan/$(if $(filter payments,$(FLAVOUR)),plan-payments.json,plan.json)|" \
+	  -e "s|\"PLAN_FLAVOUR\"|\"$(FLAVOUR)\"|" \
 	  -e "s|\"DEPLOYED_VARIANT\"|\"$$(cat $(SECURITY_DIR)/variant)\"|" infra/k8s/conformance-run.yaml | kubectl apply -f -
 	scripts/wait-job.sh security conformance-run 7200
 
@@ -318,10 +324,10 @@ variants:
 	  "$(or $(REPORT_NAME),variants-$$(date -u +%Y%m%d))"
 
 # CI's security check: the suite's gaps with our probes alone (a minute each), then the clean
-# baseline with the whole plan and the probes; the detection report, gated
-# (reports/variants/security-ci.md).
+# baseline with the whole plan (its accounts flavour; the payments one is local, decision 58)
+# and the probes; the detection report, gated (reports/variants/security-ci.md).
 security-gaps: security-deploy
-	scripts/variants.sh "$$(cd services/security && uv run --locked python -m security_tools gaps) baseline" \
+	FLAVOURS=accounts scripts/variants.sh "$$(cd services/security && uv run --locked python -m security_tools gaps) baseline" \
 	  "$(or $(REPORT_NAME),security-ci)"
 
 # Calls the transmitter through its Service from inside the cluster.

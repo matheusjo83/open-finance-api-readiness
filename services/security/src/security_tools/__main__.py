@@ -7,6 +7,7 @@ run-test-plan.py over one plan, timed, labelled with $VARIANT (in the image,
 infra/k8s/conformance-run.yaml).
 python -m security_tools variants | gaps: the variants' ids; those of the suite's gaps, each with
 `:probes` (our probes alone, probes.py).
+python -m security_tools flavours <id>: the plan's flavours a variant (or `baseline`) runs.
 python -m security_tools report <log> <out.md> [--name <name>]: the detection report of the runs
 in <log> (report.py); exits 1 when its gate fails.
 python -m security_tools probes: our own detectors (probes.py) against the deployed servers,
@@ -51,14 +52,16 @@ def render(out: Path, variant: str | None = None) -> None:
         if not (out / name).exists():
             (out / name).write_text(secrets.token_urlsafe(24))
     providers.build(out)
-    (out / "plan.json").write_text(json.dumps(
-        suite.build(manifest, tls, issuer=ISSUER, suite_base=SUITE_BASE, resource_base=RESOURCE_BASE, cpf=CPF),
-        indent=1))
+    for flavour in suite.FLAVOURS:
+        name = "plan.json" if flavour == "accounts" else f"plan-{flavour}.json"
+        (out / name).write_text(json.dumps(
+            suite.build(manifest, tls, issuer=ISSUER, suite_base=SUITE_BASE, resource_base=RESOURCE_BASE, cpf=CPF,
+                        flavour=flavour), indent=1))
     (out / "plan-name.txt").write_text(suite.plan_name() + "\n")
     print(f"rendered {out}: realm {realm.REALM}, clients {', '.join(manifest['clients'])}")
 
 
-def run(plan: str, config: Path, export: Path, variant: str | None = None) -> int:
+def run(plan: str, config: Path, export: Path, variant: str | None = None, flavour: str = "accounts") -> int:
     """Runs the plan, then writes and prints every module's outcome. The clean baseline (no
     `variant`) exits 0 when the plan ran and no module did other than suite.KNOWN expects (the
     runner's own exit code is ignored: it fails on any failure, expected or not). A variant's run
@@ -81,8 +84,8 @@ def run(plan: str, config: Path, export: Path, variant: str | None = None) -> in
     seconds = round(time.monotonic() - start, 1)
     plan_id = results.plan_id("".join(output))
     records = results.collect(os.environ["CONFORMANCE_SERVER"], plan_id) if plan_id else []
-    records = results.judge(records, suite.KNOWN)
-    label = variants.label(variant)
+    records = results.judge(records, suite.known(flavour))
+    label = {**variants.label(variant), "flavour": flavour}
     (export / "results.json").write_text(json.dumps({"label": label, "modules": records, "evidence": uploader.uploads},
                                                     indent=1))
     for r in records:
@@ -90,7 +93,7 @@ def run(plan: str, config: Path, export: Path, variant: str | None = None) -> in
                                       "result": r["result"],
                                       "failures": sorted({f["condition"] for f in r["failures"]}),
                                       "warnings": sorted({w["condition"] for w in r["warnings"]})}))
-    summary = results.summary(records)
+    summary = results.summary(records, suite.known(flavour))
     print("CONFORMANCE " + json.dumps({"plan": plan, "plan_id": plan_id, "runner_exit": code, **label,
                                        "detected": bool(set(summary["unexpected"]) - set(summary["noise"]))
                                                    if variant else None,
@@ -111,6 +114,8 @@ def main() -> None:
     sub.add_parser("variants")
     sub.add_parser("probes")
     sub.add_parser("gaps")
+    flavours_parser = sub.add_parser("flavours")
+    flavours_parser.add_argument("id")
     report_parser = sub.add_parser("report")
     report_parser.add_argument("log", type=Path)
     report_parser.add_argument("out", type=Path)
@@ -132,12 +137,15 @@ def main() -> None:
         judged = report.judge(runs)
         print("SECURITY-REPORT " + json.dumps(judged))
         sys.exit(0 if judged["gate"] else 1)
+    elif args.command == "flavours":
+        print(" ".join(suite.FLAVOURS if args.id == "baseline" else variants.VARIANTS[args.id].flavours))
     elif args.command == "gaps":
         print(" ".join(f"{p.gap}:probes" for p in probes.PROBES.values()))
     elif args.command == "probes":
         sys.exit(probes.main(os.environ.get("VARIANT") or None))
     elif args.command == "run":
-        sys.exit(run(args.plan, args.config, args.export, os.environ.get("VARIANT") or None))
+        sys.exit(run(args.plan, args.config, args.export, os.environ.get("VARIANT") or None,
+                     os.environ.get("FLAVOUR") or "accounts"))
 
 
 if __name__ == "__main__":

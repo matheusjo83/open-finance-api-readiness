@@ -28,6 +28,9 @@ class Variant:
     # What keeps the defect from showing from outside, if anything: then no detector can see it,
     # and the report expects none to (decision 52).
     masked_by: str | None = None
+    # The plan's flavours its runs take (suite.FLAVOURS): the payments variants only the payments
+    # flavour, the others only the accounts one; the baseline both (decision 58).
+    flavours: tuple[str, ...] = ("accounts",)
 
 
 def _receivers(r: dict) -> list[dict]:
@@ -107,6 +110,24 @@ VARIANTS = {v.id: v for v in (
             "The transmitter serves a client the consents of another client", transmitter="foreign-consent"),
     Variant("no-introspection", RS, "FAPI 1 Advanced via RFC 6749 4.1.2: a revoked token is refused",
             "The transmitter does not ask Keycloak whether a token is still active", transmitter="no-introspection"),
+    # The Payments API's (backlog item 21, stage 4): signed messages, Brazilian profile 6.1 ("[SV]
+    # Como Assinar o Payload"); access, the Payments API's "Controle de acesso".
+    *(Variant(id_, RS, requirement, description, transmitter=id_, flavours=("payments",)) for id_, requirement, description in (
+        ("request-signature-unchecked", "6.1: the receiver verifies the signature of a signed request",
+         "The transmitter takes a payment message whatever its signature"),
+        ("request-claims-unchecked", "6.1: aud, iss and iat of a signed request are validated",
+         "The transmitter takes a payment message for another endpoint, from another organisation, of any time"),
+        ("jti-replay-accepted", "6.1: a jti is used once within 86,400 seconds",
+         "The transmitter takes the same signed message twice"),
+        ("response-wrong-key", "6.1: the response is signed with a key the Directory publishes for the transmitter",
+         "The transmitter signs its payment messages with a key of the right kid that the Directory does not publish"),
+        ("response-claims-wrong", "6.1: a response's iss is the transmitter's organisationId",
+         "The transmitter's payment messages name another organisation as iss"),
+        ("payments-scope-unchecked", "Payments API, access control: the consents take the scope payments",
+         "The transmitter creates a payment consent for a token without the scope payments"),
+        ("payment-consent-unbound", "7 and the Payments API: a payment spends the consent of the token's consent:<id>",
+         "The transmitter pays from the consent the message names, not the token's"),
+    )),
 )}
 
 

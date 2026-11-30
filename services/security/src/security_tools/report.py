@@ -3,8 +3,10 @@ variant, what detected it, the conformance suite or our probes; the clean baseli
 the gate.
 
 The unit is the run (decision 51), labelled with its variant. Its lines are the suite's
-CONFORMANCE line (security_tools run), when the plan ran, and the probes' PROBES line
-(probes.py), in that order; a run may have only the probes (CI's runs of the suite's gaps).
+CONFORMANCE lines (security_tools run), one per flavour of the plan it took (decision 58: the
+baseline both, a variant its own), and the probes' PROBES line (probes.py), in that order; a run
+may have only the probes (CI's runs of the suite's gaps). A module of the payments flavour is
+named `payments:<module>`.
 
 - The suite detects a variant when a module does other than the baseline (`unexpected` against
   suite.KNOWN), not counting the modules it only interrupted (noise).
@@ -27,12 +29,31 @@ from . import probes as probes_module
 from . import variants
 
 
+def _named(record: dict[str, Any], modules: list[str]) -> list[str]:
+    flavour = record.get("flavour") or "accounts"
+    return [m if flavour == "accounts" else f"{flavour}:{m}" for m in modules]
+
+
 @dataclass
 class Run:
     variant: str | None
-    conformance: dict[str, Any] | None = None
+    conformances: list[dict[str, Any]] = field(default_factory=list)
     probes: list[dict[str, Any]] | None = None
     problems: list[str] = field(default_factory=list)
+
+    @property
+    def conformance(self) -> dict[str, Any] | None:
+        """The suite's runs as one: modules named by flavour, conditions together."""
+        if not self.conformances:
+            return None
+        merged: dict[str, Any] = {"unexpected": [], "noise": [], "unexpected_conditions": [], "flavours": []}
+        for record in self.conformances:
+            merged["unexpected"] += _named(record, record.get("unexpected", []))
+            merged["noise"] += _named(record, record.get("noise", []))
+            merged["unexpected_conditions"] += [c for c in record.get("unexpected_conditions", [])
+                                                if c not in merged["unexpected_conditions"]]
+            merged["flavours"].append(record.get("flavour") or "accounts")
+        return merged
 
     @property
     def suite_found(self) -> list[str]:
@@ -55,8 +76,8 @@ class Run:
 
 
 def parse(lines: list[str]) -> list[Run]:
-    """The runs of a log: a CONFORMANCE line and the PROBES line after it with the same variant
-    are one run; either alone is a run too."""
+    """The runs of a log: the CONFORMANCE lines of one variant, one per flavour, and the PROBES
+    line after them with the same variant are one run; either alone is a run too."""
     runs: list[Run] = []
     for line in lines:
         kind, _, payload = line.strip().partition(" ")
@@ -64,10 +85,16 @@ def parse(lines: list[str]) -> list[Run]:
             continue
         record = json.loads(payload)
         variant = record.get("variant") or None
+        flavour = record.get("flavour") or "accounts"
+        last = runs[-1] if runs else None
         if kind == "CONFORMANCE":
-            runs.append(Run(variant, conformance=record))
-        elif runs and runs[-1].variant == variant and runs[-1].probes is None and runs[-1].conformance is not None:
-            runs[-1].probes = record["probes"]
+            if (last is not None and last.variant == variant and last.probes is None and last.conformances
+                    and flavour not in last.conformance["flavours"]):
+                last.conformances.append(record)
+            else:
+                runs.append(Run(variant, conformances=[record]))
+        elif last is not None and last.variant == variant and last.probes is None and last.conformances:
+            last.probes = record["probes"]
         else:
             runs.append(Run(variant, probes=record["probes"]))
     return runs
@@ -120,11 +147,14 @@ def _suite_cell(run: Run) -> str:
     interrupted = f" (+{len(noise)} interrupted)" if noise else ""
     if run.variant is None:
         unexpected = run.conformance.get("unexpected", [])
-        return (f"{len(unexpected)} unexpected" if unexpected else "clean") + interrupted
+        flavours = " and ".join(run.conformance["flavours"])
+        return (f"{len(unexpected)} unexpected" if unexpected else "clean") + f" ({flavours})" + interrupted
+    flavours = run.conformance["flavours"]
+    shown = f" ({' and '.join(flavours)})" if flavours != ["accounts"] else ""
     if not found:
-        return "no" + interrupted
+        return "no" + shown + interrupted
     conditions = ", ".join(f"`{c}`" for c in run.conformance.get("unexpected_conditions", []))
-    return f"yes, {len(found)} module{'s' if len(found) > 1 else ''}{interrupted}: {conditions}"
+    return f"yes{shown}, {len(found)} module{'s' if len(found) > 1 else ''}{interrupted}: {conditions}"
 
 
 def _probes_cell(run: Run) -> str:

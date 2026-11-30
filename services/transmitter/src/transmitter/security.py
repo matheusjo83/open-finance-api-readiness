@@ -17,7 +17,11 @@ Requests without the gateway's marker keep the stand-ins of docs/transmitter.md 
 process, the proxy's own calls, the limits' k6 load).
 
 The security layer's resource-server defects (stage 3, TRANSMITTER_DEFECTS) each skip one check:
-`unbound-token`, `expired-token`, `no-introspection` here, `foreign-consent` in app.py.
+`unbound-token`, `expired-token`, `no-introspection` here, `foreign-consent` in app.py. Those of
+the Payments API (stage 4 of backlog item 21) skip a check of payments_api.py or jws.py:
+`request-signature-unchecked`, `request-claims-unchecked`, `jti-replay-accepted` (the request's
+JWS), `response-wrong-key`, `response-claims-wrong` (the response's), `payments-scope-unchecked`
+(the token's scope), `payment-consent-unbound` (the payment's consent against the token's).
 """
 
 from __future__ import annotations
@@ -46,13 +50,16 @@ GATEWAY_HEADER = "x-ofar-gateway"
 CERT_HEADER = "x-ofar-client-cert"
 ALGORITHM = "PS256"
 DEFECTS = frozenset({"unbound-token", "expired-token", "no-introspection", "foreign-consent"})
+PAYMENT_DEFECTS = frozenset({"request-signature-unchecked", "request-claims-unchecked", "jti-replay-accepted",
+                             "response-wrong-key", "response-claims-wrong", "payments-scope-unchecked",
+                             "payment-consent-unbound"})
 
 
 def parse_defects(raw: str | None) -> frozenset[str]:
     """TRANSMITTER_DEFECTS: a comma-separated list of DEFECTS (empty: the clean transmitter)."""
     found = frozenset(d.strip() for d in (raw or "").split(",") if d.strip())
-    if found - DEFECTS:
-        raise ValueError(f"unknown TRANSMITTER_DEFECTS: {sorted(found - DEFECTS)}")
+    if found - DEFECTS - PAYMENT_DEFECTS:
+        raise ValueError(f"unknown TRANSMITTER_DEFECTS: {sorted(found - DEFECTS - PAYMENT_DEFECTS)}")
     return found
 
 

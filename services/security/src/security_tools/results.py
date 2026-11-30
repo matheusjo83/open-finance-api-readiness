@@ -75,13 +75,20 @@ def judge(records: list[dict], known: dict) -> list[dict]:
     return [{**r, "outcome": outcome(r, known)} for r in records]
 
 
-def summary(records: list[dict]) -> dict:
+def summary(records: list[dict], known: dict | None = None) -> dict:
+    """`known`: the expected outcomes (suite.known); the conditions a module was expected to fail
+    are left out of what made it unexpected, so a detection shows only what is new."""
+    known = known or {}
+
+    def new_conditions(r: dict) -> set[str]:
+        return conditions_of(r) - known.get(r["module"], (set(), ""))[0]
+
     return {"modules": len(records),
             "by_result": dict(Counter(f"{r['status']}/{r['result']}" for r in records)),
             "by_outcome": dict(Counter(r.get("outcome") for r in records)),
             "unexpected": sorted(r["module"] for r in records if r.get("outcome") == "unexpected"),
             # What made them unexpected, and the ones only interrupted (noise).
             "unexpected_conditions": sorted({c for r in records if r.get("outcome") == "unexpected" and not noise(r)
-                                             for c in conditions_of(r)}),
+                                             for c in new_conditions(r)}),
             "noise": sorted(r["module"] for r in records if noise(r)),
             "review": sorted(r["module"] for r in records if r.get("outcome") == "review")}

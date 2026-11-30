@@ -5,6 +5,9 @@ the payment; a client sees only its own payment consents."""
 
 from __future__ import annotations
 
+import uuid
+
+import jwt
 import pytest
 from fastapi.testclient import TestClient
 
@@ -96,3 +99,78 @@ def test_the_consents_need_the_payments_scope(app, specs, clock, keys, clients, 
     response = api.post(f"{PAYMENTS}/consents", token=issuer.token(client_id, cert, "consents"),
                         signed=consent_data(seed["customers"][0]["cpf"], day=today), headers={**gateway(cert), **key()})
     assert response.status_code == 403
+
+
+PAYMENT_DEFECTS = ["request-signature-unchecked", "request-claims-unchecked", "jti-replay-accepted",
+                   "response-wrong-key", "response-claims-wrong", "payments-scope-unchecked", "payment-consent-unbound"]
+
+
+@pytest.mark.parametrize("defect", [None, *PAYMENT_DEFECTS])
+def test_each_payment_defect_skips_its_check_only(defect, clock, issuer, clients, keys, seed, today):
+    """The security layer's payment variants (TRANSMITTER_DEFECTS, stage 4 of item 21): each one
+    lets through what its check refuses, and still refuses the others."""
+    verifier = Verifier(issuer=ISSUER, audience=AUDIENCE, jwks=issuer.jwks, introspect=issuer.introspect, clock=clock,
+                        defects=frozenset({defect} if defect else ()))
+    directory = jws.Directory.from_jwks({signer.organisation_id: signer.public_jwks() for _, _, signer in clients.values()})
+    http = TestClient(create_app(seed=42, customers=5, clock=clock, verifier=verifier, signer=keys["transmitter"],
+                                 directory=directory))
+    client_id, cert, signer = clients["client1"]
+    cpf = seed["customers"][0]["cpf"]
+    url = f"http://testserver{PAYMENTS}/consents"
+
+    def send(path: str, scope: str, raw: str):
+        return http.post(path, content=raw, headers={"Authorization": f"Bearer {issuer.token(client_id, cert, scope)}",
+                                                     "Content-Type": "application/jwt",
+                                                     "x-fapi-interaction-id": str(uuid.uuid4()),
+                                                     **gateway(cert), **key()})
+
+    def consent(raw: str | None = None, scope: str = "payments"):
+        return send(f"{PAYMENTS}/consents", scope, raw or signer.sign(consent_data(cpf, day=today), url, clock()))
+
+    def authorised() -> str:
+        consent_id = jws.strip(jwt_payload(consent().text))["data"]["consentId"]
+        assert http.post(f"/mock/consents/{consent_id}/authorise", json={"cpf": cpf}).status_code == 200
+        return consent_id
+
+    def published_key(response) -> dict | None:
+        """The response's claims if it verifies with the transmitter's published key."""
+        published = jws.Directory.from_jwks({keys["transmitter"].organisation_id: keys["transmitter"].public_jwks()})
+        try:
+            return jwt.decode(response.text, published.key(keys["transmitter"].organisation_id, jws.header(response.text)["kid"]),
+                              algorithms=["PS256"], options={"verify_aud": False})
+        except jwt.PyJWTError:
+            return None
+
+    stranger = jws.Signer.generate(signer.organisation_id, signer.kid)
+    jti = str(uuid.uuid4())
+    repeated = [consent(signer.sign(consent_data(cpf, day=today), url, clock(), jti=jti)) for _ in range(2)]
+    first, second = authorised(), authorised()
+    unbound = send(f"{PAYMENTS}/pix/payments", f"openid payments consent:{first}",
+                   signer.sign(payment_data(today, consentId=second), f"http://testserver{PAYMENTS}/pix/payments", clock()))
+    clean = consent()
+    cases = {
+        "request-signature-unchecked": consent(stranger.sign(consent_data(cpf, day=today), url, clock())).status_code == 201,
+        "request-claims-unchecked": consent(signer.sign(consent_data(cpf, day=today), "https://elsewhere/x", clock())).status_code == 201,
+        "jti-replay-accepted": [r.status_code for r in repeated] == [201, 201],
+        "response-wrong-key": clean.status_code == 201 and published_key(clean) is None,
+        "response-claims-wrong": clean.status_code == 201 and (published_key(clean) or {}).get("iss") not in (
+            None, keys["transmitter"].organisation_id),
+        "payments-scope-unchecked": consent(scope="consents").status_code == 201,
+        "payment-consent-unbound": unbound.status_code == 201,
+    }
+    assert cases == {k: k == defect for k in cases}
+
+
+def jwt_payload(token: str) -> dict:
+    return jwt.decode(token, options={"verify_signature": False})
+
+
+def test_the_keystore_publishes_the_directory(clock, issuer, clients, keys):
+    directory = jws.Directory.from_jwks({signer.organisation_id: signer.public_jwks() for _, _, signer in clients.values()})
+    http = TestClient(create_app(seed=42, customers=5, clock=clock, signer=keys["transmitter"], directory=directory))
+    organisation = clients["client1"][2].organisation_id
+    published = http.get(f"/mock/keystore/{organisation}/application.jwks")
+    assert published.status_code == 200
+    assert [k["kid"] for k in published.json()["keys"]] == ["client1-sig"]
+    assert "d" not in published.json()["keys"][0]
+    assert http.get("/mock/keystore/nobody/application.jwks").status_code == 404

@@ -13,6 +13,17 @@ from pathlib import Path
 from . import realm
 
 PLAN = "fapi1-advanced-final-test-plan"
+# The plan's two flavours: the accounts (the Accounts API as the resource) and the payments
+# (`payments` in the clients' scope: signed payment consents and Pix payments as the resource,
+# their signed responses checked against the transmitter's keys in the Directory's keystore).
+FLAVOURS = ("accounts", "payments")
+PAYMENTS = "/open-banking/payments/v5"
+# The transmitter's stand-in of the Directory's keystore (`<base><organisationId>/application.jwks`).
+KEYSTORE = "http://transmitter.ofb.svc/mock/keystore/"
+CREDITOR_ACCOUNT = {"ispb": "12345678", "issuer": "1774", "number": "1234567890", "accountType": "CACC"}
+INITIATOR = "12345678000195"
+# One real (1.00) per module: the suite makes about seventy payments a run.
+AMOUNT = "1.00"
 VARIANT = {"client_auth_type": "private_key_jwt", "fapi_profile": "openbanking_brazil",
            "fapi_auth_request_method": "pushed", "fapi_response_mode": "plain_response"}
 
@@ -35,6 +46,23 @@ KNOWN = {
     "fapi1-advanced-final-test-array-as-audience-for-client-JWT-assertion":
         ({"CheckPAREndpointResponse201WithNoError"}, AUD_ARRAY),
 }
+
+
+KEYSTORE_NOTE = ("With payments in the scope the suite checks that directory.keystore is the Brazilian sandbox "
+                 "Directory's (FAPIBrazilCheckDirectoryKeystore, a certification rule, not a requirement of the "
+                 "server); ours is the transmitter's stand-in, which the rest of the module uses to verify the "
+                 "signed responses")
+# The payments flavour's own expected outcomes, measured on its clean baseline (2026-11-30): the
+# accounts flavour's, and the keystore check in the module that makes it.
+KNOWN_PAYMENTS: dict[str, tuple[set[str], str]] = {
+    "fapi1-advanced-final": ({"EnsureIdTokenDoesNotContainNonRequestedClaims", "FAPIBrazilCheckDirectoryKeystore"},
+                             f"{TYP}. {KEYSTORE_NOTE}"),
+}
+
+
+def known(flavour: str) -> dict[str, tuple[set[str], str]]:
+    """The expected outcomes of the clean baseline of a flavour of the plan."""
+    return {**KNOWN, **KNOWN_PAYMENTS} if flavour == "payments" else KNOWN
 
 
 def plan_name(modules: list[str] | None = None) -> str:
@@ -76,17 +104,45 @@ def _open_only(auth: str) -> list[dict]:
                                               "commands": [["wait", "id", "username", 10]]}]}]
 
 
+def payment_consent(cpf: str) -> dict:
+    """The payment consent the suite signs and sends (Payments API 5.0.0, an immediate Pix; the
+    suite sets `payment.date` to today in Brasília)."""
+    return {"data": {
+        "loggedUser": {"document": {"identification": cpf, "rel": "CPF"}},
+        "creditor": {"personType": "PESSOA_NATURAL", "cpfCnpj": "58764789000", "name": "Marco Antonio de Brito"},
+        "payment": {"type": "PIX", "currency": "BRL", "amount": AMOUNT,
+                    "details": {"localInstrument": "MANU", "creditorAccount": dict(CREDITOR_ACCOUNT)}},
+    }}
+
+
+def pix_payment() -> dict:
+    """The Pix the suite signs and sends under the consent (it adds the endToEndId)."""
+    return {"data": [{"localInstrument": "MANU", "payment": {"amount": AMOUNT, "currency": "BRL"},
+                      "creditorAccount": dict(CREDITOR_ACCOUNT), "cnpjInitiator": INITIATOR}]}
+
+
 def build(manifest: dict, pki_dir: Path, *, issuer: str, suite_base: str, resource_base: str,
-          cpf: str) -> dict:
+          cpf: str, flavour: str = "accounts") -> dict:
+    """The plan's configuration. `flavour` payments: the payer (realm.PAYER) logs in, the clients
+    ask for `payments`, the resource is the Pix initiation."""
+    if flavour not in FLAVOURS:
+        raise ValueError(f"unknown flavour {flavour}")
+    payments = flavour == "payments"
     auth = f"{issuer}/protocol/openid-connect/auth"
     users = list(realm.USERS.items())
     invalid_request = _error_page(auth, "//p[text()='Invalid Request']")
-    login = _login(*users[0], accept=True, auth=auth, suite_base=suite_base)
+    login = _login(*(realm.PAYER if payments else users[0]), accept=True, auth=auth, suite_base=suite_base)
+    scope = "openid payments" if payments else "openid accounts"
 
     def client(name: str) -> dict:
         entry = manifest["clients"][name]
-        return {"client_id": entry["client_id"], "scope": "openid accounts",
-                "jwks": json.loads((pki_dir / entry["jwks"]).read_text())}
+        jwks = json.loads((pki_dir / entry["jwks"]).read_text())
+        out = {"client_id": entry["client_id"], "scope": scope, "jwks": jwks}
+        if payments:
+            # The organisation's signing keys (private), which sign the payment messages: the
+            # client's `-sig` key, the one the Directory's stand-in publishes for its organisation.
+            out["org_jwks"] = {"keys": [k for k in jwks["keys"] if k.get("use") == "sig"]}
+        return out
 
     def mtls(name: str) -> dict:
         entry = manifest["clients"][name]
@@ -95,7 +151,8 @@ def build(manifest: dict, pki_dir: Path, *, issuer: str, suite_base: str, resour
 
     return {
         "alias": realm.ALIAS,
-        "description": "FAPI-BR v2.2.0: the transmitter's Keycloak (PAR, private_key_jwt, PS256)",
+        "description": "FAPI-BR v2.2.0: the transmitter's Keycloak (PAR, private_key_jwt, PS256)"
+                       + (", the payments flavour" if payments else ""),
         "server": {"discoveryUrl": f"{issuer}/.well-known/openid-configuration"},
         "client": client("client1"),
         "client2": client("client2"),
@@ -105,7 +162,15 @@ def build(manifest: dict, pki_dir: Path, *, issuer: str, suite_base: str, resour
             "resourceUrl": f"{resource_base}/open-banking/accounts/v2/accounts",
             "consentUrl": f"{resource_base}/open-banking/consents/v3/consents",
             "brazilCpf": cpf,
+        } if not payments else {
+            "resourceUrl": f"{resource_base}{PAYMENTS}/pix/payments",
+            "consentUrl": f"{resource_base}{PAYMENTS}/consents",
+            "brazilCpf": realm.PAYER_CPF,
+            "brazilOrganizationId": manifest["resource_server"]["organisation_id"],
+            "brazilPaymentConsent": payment_consent(realm.PAYER_CPF),
+            "brazilPixPayment": pix_payment(),
         },
+        **({"directory": {"keystore": KEYSTORE}} if payments else {}),
         "consent": {"productType": "personal"},
         "browser": login,
         "override": {

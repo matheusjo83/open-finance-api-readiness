@@ -200,7 +200,8 @@ def test_the_consent_scope_approves_the_consent_at_the_transmitter(built, tmp_pa
     assert mapper["protocolMapper"] == providers.MAPPER_ID == "script-authorise-consent.js"
     # On the access token only: the suite checks the id_token for claims it did not ask for.
     assert mapper["config"]["access.token.claim"] == "true" and mapper["config"]["id.token.claim"] == "false"
-    assert all(u["attributes"]["cpf"] == [CPF] for u in r["users"])
+    cpfs = {u["username"]: u["attributes"]["cpf"] for u in r["users"]}
+    assert cpfs == {**{u: [CPF] for u in realm.USERS}, realm.PAYER[0]: [realm.PAYER_CPF]}
     import zipfile
     jar = zipfile.ZipFile(providers.build(tmp_path))
     descriptor = json.loads(jar.read("META-INF/keycloak-scripts.json"))
@@ -469,7 +470,9 @@ def test_the_report_gate_fails_on_what_it_cannot_vouch_for():
 
 def test_every_gap_has_its_probe_and_every_probe_a_gap():
     from security_tools import probes, variants
-    assert {p.gap for p in probes.PROBES.values()} == {"par-optional", "request-uri-60s", "expired-token", "foreign-consent"}
+    assert {p.gap for p in probes.PROBES.values()} == {
+        "par-optional", "request-uri-60s", "expired-token", "foreign-consent",
+        "request-claims-unchecked", "jti-replay-accepted", "payments-scope-unchecked", "payment-consent-unbound"}
     assert set(probes.CHECKS) == set(probes.PROBES)
     assert all(p.gap in variants.VARIANTS for p in probes.PROBES.values())
     assert [v for v in variants.VARIANTS.values() if v.masked_by] == [variants.VARIANTS["expired-token"]]
@@ -540,3 +543,148 @@ def test_the_user_profile_keeps_the_cpf(built):
     names = [a["name"] for a in config["attributes"]]
     assert names[:4] == ["username", "email", "firstName", "lastName"] and "cpf" in names
     assert all(u["attributes"]["cpf"] for u in rendered["users"])
+
+
+def test_the_payments_flavour_points_at_the_payments_api(built):
+    out, manifest = built
+    accounts = json.loads((out / "plan.json").read_text())
+    plan = json.loads((out / "plan-payments.json").read_text())
+    assert plan["client"]["scope"] == plan["client2"]["scope"] == "openid payments"
+    assert accounts["client"]["scope"] == "openid accounts" and "directory" not in accounts
+    resource = plan["resource"]
+    assert resource["resourceUrl"] == f"{RESOURCE_BASE}/open-banking/payments/v5/pix/payments"
+    assert resource["consentUrl"] == f"{RESOURCE_BASE}/open-banking/payments/v5/consents"
+    assert resource["brazilOrganizationId"] == manifest["resource_server"]["organisation_id"]
+    assert plan["directory"]["keystore"] == "http://transmitter.ofb.svc/mock/keystore/"
+    consent = resource["brazilPaymentConsent"]["data"]
+    assert consent["loggedUser"]["document"]["identification"] == realm.PAYER_CPF
+    assert consent["payment"]["amount"] == resource["brazilPixPayment"]["data"][0]["payment"]["amount"]
+    # The suite adds the endToEndId and the date; consentId would not match its consent.
+    assert "consentId" not in resource["brazilPixPayment"]["data"][0] and "date" not in consent["payment"]
+    login = plan["browser"][0]["tasks"][0]["commands"]
+    assert login[0][3] == realm.PAYER[0]
+    with pytest.raises(ValueError):
+        suite.build(manifest, out / "pki", issuer=ISSUER, suite_base=SUITE_BASE, resource_base=RESOURCE_BASE,
+                    cpf=CPF, flavour="insurance")
+
+
+def test_the_payment_variants_are_the_transmitters_and_take_the_payments_flavour():
+    from security_tools import variants
+    payments = [v for v in variants.VARIANTS.values() if v.flavours == ("payments",)]
+    assert [v.id for v in payments] == [
+        "request-signature-unchecked", "request-claims-unchecked", "jti-replay-accepted", "response-wrong-key",
+        "response-claims-wrong", "payments-scope-unchecked", "payment-consent-unbound"]
+    assert all(v.layer == "resource-server" and v.transmitter == v.id and v.patch is None for v in payments)
+    assert all(v.flavours == ("accounts",) for v in variants.VARIANTS.values() if v not in payments)
+    assert suite.known("payments").keys() >= suite.known("accounts").keys()
+
+
+def flavoured(variant, flavour, unexpected=(), conditions=()):
+    record = json.loads(conformance_line(variant, unexpected, conditions=conditions).split(" ", 1)[1])
+    return "CONFORMANCE " + json.dumps({**record, "flavour": flavour})
+
+
+def test_the_report_takes_a_run_per_variant_with_its_flavours():
+    from security_tools import report
+    lines = [flavoured(None, "accounts"), flavoured(None, "payments"), probes_line(None),
+             flavoured("response-wrong-key", "payments", ["fapi1-advanced-final"],
+                       conditions=["ValidateResourceResponseSignature"]),
+             probes_line("response-wrong-key"),
+             flavoured(None, "accounts"), flavoured(None, "payments", ["fapi1-advanced-final"]), probes_line(None)]
+    runs = report.parse(lines)
+    assert [(r.variant, len(r.conformances)) for r in runs] == [(None, 2), ("response-wrong-key", 1), (None, 2)]
+    assert runs[1].suite_found == ["payments:fapi1-advanced-final"]
+    assert [report.verdict(r) for r in runs] == ["clean", "detected", "not clean"]
+    md = report.markdown(runs, "t")
+    assert "| yes (payments), 1 module: `ValidateResourceResponseSignature` |" in md
+    assert "| 1 | clean (accounts and payments) | all passed | clean |" in md
+    # The lines of before the flavours are the accounts flavour's.
+    (old,) = report.parse([conformance_line(None)])
+    assert old.conformance["flavours"] == ["accounts"]
+
+
+class FakeResponse:
+    def __init__(self, status: int, text: str = ""):
+        self.status_code, self.text = status, text
+
+
+class PaymentsTarget:
+    """A stand-in for probes.Target: the transmitter's answers, with or without a defect."""
+
+    def __init__(self, defect=None):
+        self.defect, self.gateway, self.calls, self.seen = defect, "https://gw", [], set()
+
+    def client_token(self, scope="consents"):
+        return scope
+
+    def signed(self, message, audience, jti=None):
+        import uuid as _uuid
+        return json.dumps({"aud": audience, "jti": jti or str(_uuid.uuid4()), **message})
+
+    def payment_consent(self, token=None):
+        self.calls.append("consent")
+        return f"c{len(self.calls)}"
+
+    def customer_token(self, consent):
+        return f"token-{consent}"
+
+    def payments(self, path, token, body):
+        message = json.loads(body)
+        if path == "/consents":
+            if token != "payments" and self.defect != "payments-scope-unchecked":
+                return FakeResponse(403)
+            if not message["aud"].endswith("/consents") and self.defect != "request-claims-unchecked":
+                return FakeResponse(403)
+            if message["jti"] in self.seen and self.defect != "jti-replay-accepted":
+                return FakeResponse(403)
+            self.seen.add(message["jti"])
+            return FakeResponse(201)
+        named = message["data"][0]["consentId"]
+        if token != f"token-{named}" and self.defect != "payment-consent-unbound":
+            return FakeResponse(422)
+        return FakeResponse(201)
+
+
+@pytest.mark.parametrize("defect", [None, "request-claims-unchecked", "jti-replay-accepted", "payments-scope-unchecked",
+                                    "payment-consent-unbound"])
+def test_each_payment_probe_fails_on_its_gap_only(defect):
+    from security_tools import probes
+    payment_probes = [p for p in probes.PROBES.values() if p.id.startswith("payment")]
+    checks = {p.id: probes.CHECKS[p.id] for p in payment_probes}
+    outcomes = {}
+    for probe in payment_probes:
+        passed, _ = checks[probe.id](PaymentsTarget(defect))
+        outcomes[probe.gap] = passed
+    assert outcomes == {gap: gap != defect for gap in outcomes}
+
+
+def test_the_payment_messages_are_the_transmitters_today():
+    import re
+    from security_tools import probes
+    consent = probes.payment_consent_message()["data"]
+    pix = probes.pix_message("urn:c")["data"][0]
+    assert consent["loggedUser"]["document"]["identification"] == realm.PAYER_CPF
+    assert re.fullmatch(r"E\d{8}\d{12}[a-zA-Z0-9]{11}", pix["endToEndId"])
+    assert pix["endToEndId"][9:13] + "-" + pix["endToEndId"][13:15] + "-" + pix["endToEndId"][15:17] == consent["payment"]["date"]
+    assert pix["consentId"] == "urn:c" and pix["payment"]["amount"] == consent["payment"]["amount"]
+
+
+def test_the_keystore_check_is_expected_only_in_the_payments_flavour():
+    from security_tools import results
+    main = {"module": "fapi1-advanced-final", "status": "FINISHED", "result": "FAILED",
+            "failures": [{"condition": "FAPIBrazilCheckDirectoryKeystore"}],
+            "warnings": [{"condition": "EnsureIdTokenDoesNotContainNonRequestedClaims"}]}
+    assert results.outcome(main, suite.known("payments")) == "known"
+    assert results.outcome(main, suite.known("accounts")) == "unexpected"
+    other = {**main, "failures": [{"condition": "ValidateResourceResponseSignature"}]}
+    assert results.outcome(other, suite.known("payments")) == "unexpected"
+
+
+def test_a_detection_shows_only_the_conditions_not_expected():
+    from security_tools import results
+    known = suite.known("payments")
+    rs = results.judge([record("fapi1-advanced-final", result="FAILED",
+                               failures=["FAPIBrazilCheckDirectoryKeystore", "ValidateResourceResponseSignature"])], known)
+    s = results.summary(rs, known)
+    assert s["unexpected"] == ["fapi1-advanced-final"]
+    assert s["unexpected_conditions"] == ["ValidateResourceResponseSignature"]

@@ -1,7 +1,8 @@
 # One run of the OpenID conformance suite's Brazil plan against Keycloak (make conformance):
 # the suite's own scripts/run-test-plan.py, headless, with the browser automation of the plan
 # configuration (Secret conformance-plan, made by make security-deploy). The plan's name and
-# variant are in services/security/src/security_tools/suite.py; make conformance fills them in.
+# variant are in services/security/src/security_tools/suite.py; make conformance fills them in,
+# with the flavour (FLAVOUR: accounts, plan.json; payments, plan-payments.json).
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -19,12 +20,13 @@ spec:
         - name: runner
           image: ofar/security-tools:local
           imagePullPolicy: Never
-          args: ["python", "-m", "security_tools", "run", "PLAN_NAME", "/plan/plan.json", "/tmp/export"]
+          args: ["python", "-m", "security_tools", "run", "PLAN_NAME", "/plan/PLAN_FILE", "/tmp/export"]
           env:
             - { name: CONFORMANCE_SERVER, value: "https://conformance.security.svc/" }
             # The variant deployed (make conformance fills it in from make security-render;
             # empty: the clean baseline, gated on suite.KNOWN).
             - { name: VARIANT, value: "DEPLOYED_VARIANT" }
+            - { name: FLAVOUR, value: "PLAN_FLAVOUR" }
             # Dev mode: the local server needs no token, and its self-signed front is not verified.
             - { name: CONFORMANCE_DEV_MODE, value: "1" }
             # Run every module: the runner otherwise stops after 3 that do not complete in a row.
