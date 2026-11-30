@@ -515,6 +515,28 @@ def parse_consent(data: dict, now: datetime) -> tuple[str, str | None]:
     return cpf, cnpj
 
 
+# The endToEndId's yyyyMMddHHmm is UTC (EndToEndIdWithoutRestriction, Payments API 5.0.0): the
+# submission's, within 12 hours of the processing, for an immediate Pix; the scheduled date at
+# 15:00 UTC for a scheduled one (the holder's window is that day, 00:00 to 23:59 in Brasília).
+E2E_TOLERANCE = timedelta(hours=12)
+
+
+def check_end_to_end(e2e: str, scheduled: date | None, now: datetime) -> None:
+    found = E2E_RE.match(e2e)
+    try:
+        moment = datetime(int(found.group(2)), int(found.group(3)), int(found.group(4)), int(found.group(5)),
+                          int(found.group(6)), tzinfo=timezone.utc)
+    except ValueError:
+        raise Refusal("PARAMETRO_INVALIDO", "Parâmetro inválido", "Data de liquidação inválida") from None
+    if scheduled is not None:
+        if moment.date() != scheduled:
+            raise Refusal("PARAMETRO_INVALIDO", "Parâmetro inválido",
+                          "endToEndId com data diferente da data do agendamento.")
+    elif abs(moment - now.astimezone(timezone.utc)) > E2E_TOLERANCE:
+        raise Refusal("PARAMETRO_INVALIDO", "Parâmetro inválido",
+                      "endToEndId fora da tolerância de 12 horas do horário de processamento (UTC).")
+
+
 def parse_payment(items, consent: PaymentConsent, now: datetime) -> dict:
     """The checks of POST /pix/payments against the consent (Validações 2.2)."""
     if not isinstance(items, list) or not items:
@@ -531,10 +553,7 @@ def parse_payment(items, consent: PaymentConsent, now: datetime) -> dict:
     instrument = _get(item, "localInstrument")
     _account(item, "creditorAccount")
     asked = consent.payment
-    day = consent.scheduled or brasilia_day(now)
-    found = E2E_RE.match(e2e)
-    if date(int(found.group(2)), int(found.group(3)), int(found.group(4))) != day:
-        raise Refusal("PARAMETRO_INVALIDO", "Parâmetro inválido", "endToEndId com data diferente da data do pagamento.")
+    check_end_to_end(e2e, consent.scheduled, now)
     if (amount != asked["amount"] or currency != asked["currency"] or instrument != asked["details"]["localInstrument"]
             or not same_account(item["creditorAccount"], asked["details"]["creditorAccount"])
             or item.get("proxy") != asked["details"].get("proxy")):

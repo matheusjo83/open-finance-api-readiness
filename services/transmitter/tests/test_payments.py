@@ -393,3 +393,38 @@ def test_the_security_layers_payer_is_the_first_customer_of_seed_42(today):
         payer = data.customers[0]
         assert payer.cpf == "19600133867"
         assert any(a.type == "CONTA_DEPOSITO_A_VISTA" and a.approvals == 1 for a in data.accounts_of(payer.cpf))
+
+
+def utc_e2e(moment, suffix: str = "utcmoment01") -> str:
+    from datetime import timezone
+    return f"E12345678{moment.astimezone(timezone.utc):%Y%m%d%H%M}{suffix}"
+
+
+def test_the_end_to_end_id_is_in_utc_within_twelve_hours(api, app, person, clock):
+    """The endToEndId's yyyyMMddHHmm is UTC (Payments API 5.0.0): at 23:30 in Brasília it is
+    already the next day in UTC, and an immediate Pix stamped with its submission is accepted;
+    more than 12 hours away from the processing it is refused."""
+    clock.advance(hours=14, minutes=30)  # 2026-11-17 02:30 UTC, 2026-11-16 23:30 in Brasília
+    day = brasilia_day(clock())
+    assert day.isoformat() == "2026-11-16" and clock().date().isoformat() == "2026-11-17"
+    cases = {"submission (next UTC day)": (utc_e2e(clock()), 201),
+             "13 hours before": (utc_e2e(clock() - timedelta(hours=13)), 422),
+             "13 hours after": (utc_e2e(clock() + timedelta(hours=13)), 422),
+             "a day that does not exist": ("E1234567820261131120000nonexistent"[:32], 422)}
+    for name, (e2e_id, status) in cases.items():
+        consent = authorised(api, app, consent_data(person, day=day))
+        response = pay(api, consent, payment_data(day, endToEndId=e2e_id))
+        assert response.status_code == status, name
+        if status == 422:
+            assert response_code(api) == "PARAMETRO_INVALIDO", name
+
+
+def test_a_scheduled_end_to_end_id_has_the_scheduled_date(api, app, person, today):
+    day = today + timedelta(days=3)
+    for stamp, status in ((f"{day:%Y%m%d}1500", 201), (f"{day + timedelta(days=1):%Y%m%d}1500", 422)):
+        consent = authorised(api, app, consent_data(person, schedule=day))
+        assert pay(api, consent, payment_data(day, endToEndId=f"E12345678{stamp}schedule001")).status_code == status
+
+
+def response_code(api) -> str:
+    return message(api)["errors"][0]["code"]

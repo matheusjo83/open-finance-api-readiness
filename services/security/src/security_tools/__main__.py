@@ -7,6 +7,7 @@ run-test-plan.py over one plan, timed, labelled with $VARIANT (in the image,
 infra/k8s/conformance-run.yaml).
 python -m security_tools variants | gaps: the variants' ids; those of the suite's gaps, each with
 `:probes` (our probes alone, probes.py).
+python -m security_tools gaps --flavour accounts: only the gaps of that flavour (CI's).
 python -m security_tools flavours <id>: the plan's flavours a variant (or `baseline`) runs.
 python -m security_tools report <log> <out.md> [--name <name>]: the detection report of the runs
 in <log> (report.py); exits 1 when its gate fails.
@@ -113,7 +114,8 @@ def main() -> None:
     render_parser.add_argument("--variant", choices=sorted(variants.VARIANTS), default=None)
     sub.add_parser("variants")
     sub.add_parser("probes")
-    sub.add_parser("gaps")
+    gaps_parser = sub.add_parser("gaps")
+    gaps_parser.add_argument("--flavour", choices=suite.FLAVOURS, default=None)
     flavours_parser = sub.add_parser("flavours")
     flavours_parser.add_argument("id")
     report_parser = sub.add_parser("report")
@@ -140,7 +142,8 @@ def main() -> None:
     elif args.command == "flavours":
         print(" ".join(suite.FLAVOURS if args.id == "baseline" else variants.VARIANTS[args.id].flavours))
     elif args.command == "gaps":
-        print(" ".join(f"{p.gap}:probes" for p in probes.PROBES.values()))
+        print(" ".join(f"{p.gap}:probes" for p in probes.PROBES.values()
+                       if args.flavour is None or args.flavour in variants.VARIANTS[p.gap].flavours))
     elif args.command == "probes":
         sys.exit(probes.main(os.environ.get("VARIANT") or None))
     elif args.command == "run":

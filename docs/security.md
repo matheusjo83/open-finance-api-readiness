@@ -11,7 +11,7 @@ make auth-deploy        # Keycloak, the gateway, the transmitter's and the walk'
 make security-deploy    # the above and the conformance suite
 make conformance        # one run of the suite's Brazil plan against Keycloak and the transmitter
 make probes             # our own detectors, for what the plan does not exercise
-make security-gaps      # CI's check: the suite's gaps with the probes, the baseline with both, gated
+make security-gaps      # CI's check: FAPI-BR's gaps with their probes, the baseline with the plan and every probe, gated
 make conformance FLAVOUR=payments   # the plan's payments flavour (local only)
 ```
 
@@ -200,11 +200,12 @@ browser overrides that left the suite waiting for a visit; those modules use `ma
 
 The security job runs in its own kind cluster, in parallel with the platform job, since it
 needs none of the lakehouse: `make security-deploy`, then `make security-gaps`, which deploys
-the variants of the suite's eight gaps one by one with our probes alone (the four of FAPI-BR and,
-since stage 4 of item 21, the four of payments; a minute or less each), then the clean baseline
-with the whole plan's accounts flavour (about 3 minutes of suite time; the payments flavour is
-local) and the probes, and gates the [detection report](#the-detection-report). On a laptop,
-2026-11-30: 12.5 minutes in all, the four payment gaps 38 to 70 seconds each. The report and the runs' lines are in the
+the variants of FAPI-BR's four gaps one by one with their four probes alone (about a minute
+each), then the clean baseline with the whole plan's accounts flavour (about 3 minutes of suite
+time) and every probe, the four of payments too, and gates the
+[detection report](#the-detection-report). The payment gaps and the payments flavour are local
+(`make variants`): run in CI, the payment gaps and the payment probes in every gap run cost the
+security job 193 seconds (PR #49, 494 to 687 s), more than the platform job. The report and the runs' lines are in the
 `security-reports` artifact (`variants/security-ci.{md,log}`), with the last runs' logs
 (`logs/conformance.log`, `logs/probes.log`). `make security-test` runs in the checks job.
 

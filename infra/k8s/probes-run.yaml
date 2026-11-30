@@ -28,6 +28,8 @@ spec:
             - { name: PROBE_DIR, value: /probe }
             # The variant deployed (make probes fills it in; empty: the clean baseline).
             - { name: VARIANT, value: "DEPLOYED_VARIANT" }
+            # The probes to run: all, or fapi (CI's runs of FAPI-BR's gaps; make probes PROBE_SET=).
+            - { name: PROBE_SET, value: "PROBE_SET_VALUE" }
           resources:
             requests: { cpu: 50m, memory: 64Mi }
             limits: { memory: 256Mi }

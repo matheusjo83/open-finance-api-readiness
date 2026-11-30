@@ -310,9 +310,12 @@ conformance: security-image
 	scripts/wait-job.sh security conformance-run 7200
 
 # Our own detectors against what make auth-deploy deployed (infra/k8s/probes-run.yaml).
+# PROBE_SET: all, or fapi (the four of FAPI-BR's gaps).
+PROBE_SET ?= all
 probes: security-image
 	kubectl -n security delete job probes-run --ignore-not-found --wait
-	sed -e "s|\"DEPLOYED_VARIANT\"|\"$$(cat $(SECURITY_DIR)/variant)\"|" infra/k8s/probes-run.yaml | kubectl apply -f -
+	sed -e "s|\"DEPLOYED_VARIANT\"|\"$$(cat $(SECURITY_DIR)/variant)\"|" \
+	  -e "s|\"PROBE_SET_VALUE\"|\"$(PROBE_SET)\"|" infra/k8s/probes-run.yaml | kubectl apply -f -
 	scripts/wait-job.sh security probes-run 600
 
 # Every variant of the security layer, one plan run and one probes run each, then the clean
@@ -323,11 +326,13 @@ variants:
 	scripts/variants.sh "$(or $(VARIANTS),$$(cd services/security && uv run --locked python -m security_tools variants))" \
 	  "$(or $(REPORT_NAME),variants-$$(date -u +%Y%m%d))"
 
-# CI's security check: the suite's gaps with our probes alone (a minute each), then the clean
-# baseline with the whole plan (its accounts flavour; the payments one is local, decision 58)
-# and the probes; the detection report, gated (reports/variants/security-ci.md).
+# CI's security check: FAPI-BR's four gaps with their probes alone (a minute each), then the
+# clean baseline with the whole plan (its accounts flavour) and every probe, the payments' too;
+# the payment gaps and the payments flavour are local (decision 58). The detection report, gated
+# (reports/variants/security-ci.md).
 security-gaps: security-deploy
-	FLAVOURS=accounts scripts/variants.sh "$$(cd services/security && uv run --locked python -m security_tools gaps) baseline" \
+	FLAVOURS=accounts GAP_PROBES=fapi scripts/variants.sh \
+	  "$$(cd services/security && uv run --locked python -m security_tools gaps --flavour accounts) baseline" \
 	  "$(or $(REPORT_NAME),security-ci)"
 
 # Calls the transmitter through its Service from inside the cluster.

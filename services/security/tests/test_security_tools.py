@@ -665,7 +665,9 @@ def test_the_payment_messages_are_the_transmitters_today():
     pix = probes.pix_message("urn:c")["data"][0]
     assert consent["loggedUser"]["document"]["identification"] == realm.PAYER_CPF
     assert re.fullmatch(r"E\d{8}\d{12}[a-zA-Z0-9]{11}", pix["endToEndId"])
-    assert pix["endToEndId"][9:13] + "-" + pix["endToEndId"][13:15] + "-" + pix["endToEndId"][15:17] == consent["payment"]["date"]
+    from datetime import datetime, timezone
+    stamp = datetime.strptime(pix["endToEndId"][9:21], "%Y%m%d%H%M").replace(tzinfo=timezone.utc)
+    assert abs((datetime.now(timezone.utc) - stamp).total_seconds()) < 120
     assert pix["consentId"] == "urn:c" and pix["payment"]["amount"] == consent["payment"]["amount"]
 
 
@@ -688,3 +690,21 @@ def test_a_detection_shows_only_the_conditions_not_expected():
     s = results.summary(rs, known)
     assert s["unexpected"] == ["fapi1-advanced-final"]
     assert s["unexpected_conditions"] == ["ValidateResourceResponseSignature"]
+
+
+def test_ci_takes_fapis_gaps_and_their_probes_and_every_probe_at_the_baseline():
+    from security_tools import probes, report
+    assert [p.id for p in probes.selected("fapi")] == [
+        "par-required", "request-uri-lifespan", "expired-token-refused", "own-consents-only"]
+    assert len(probes.selected("all")) == 8
+    with pytest.raises(ValueError):
+        probes.selected("some")
+    checks = {p: (lambda _: (True, "ok")) for p in probes.PROBES}
+    assert len(probes.run_all(object(), checks, probe_set="fapi")) == 4
+    fapi_only = "PROBES " + json.dumps({"variant": None, "probes": [
+        {"probe": p.id, "outcome": "passed"} for p in probes.selected("fapi")]})
+    gap = "PROBES " + json.dumps({"variant": "par-optional", "probes": [
+        {"probe": p.id, "outcome": "failed" if p.id == "par-required" else "passed"} for p in probes.selected("fapi")]})
+    assert report.judge(report.parse([conformance_line(None), fapi_only]))["failures"] == [
+        "run 1 (baseline): not every probe ran"]
+    assert report.judge(report.parse([gap, conformance_line(None), probes_line(None)]))["gate"]

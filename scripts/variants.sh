@@ -46,7 +46,10 @@ for entry in $ids; do
     make --no-print-directory auth-deploy VARIANT="$variant" >/dev/null
   fi
   # A probe without a result fails the Job; the report says which.
-  make --no-print-directory probes >/dev/null 2>&1 || true
+  # GAP_PROBES (the environment) narrows the probes of a run of probes alone (CI: fapi).
+  probe_set=all
+  [ "$entry" = "$id" ] || probe_set=${GAP_PROBES:-all}
+  make --no-print-directory probes PROBE_SET="$probe_set" >/dev/null 2>&1 || true
   line=$(kubectl -n security logs job/probes-run | grep '^PROBES ' || true)
   if [ -z "$line" ]; then
     echo "no PROBES line for $id" >&2
