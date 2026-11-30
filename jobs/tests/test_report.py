@@ -53,6 +53,16 @@ def test_default_run_holds_the_invariants(runs):
         assert c["detected"] + c["inconclusive"] + c["missed"] == c["positives"]
 
 
+def test_payments_run_holds_the_invariants(runs):
+    """The payment classes, each found by its rule: precision 1 per rule but matches-consent, which
+    also finds a key's conflict accepted (a payment diverging from its consent)."""
+    _, metrics = report(runs, "payments")
+    assert gate(metrics) == []
+    rules = by(metrics["by_rule"], "rule")
+    fired = [r for r in rules.values() if r["rule"].startswith("payment.") and r["flagged"]]
+    assert len(fired) == 8 and all(r["precision"] == 1 for r in fired)
+
+
 def test_rule_precision_and_matrix(runs):
     _, metrics = report(runs, "default")
     rules = by(metrics["by_rule"], "rule")

@@ -24,7 +24,7 @@ from .limits import LIMIT_CATALOGUE
 def parse_rates(raw: str | None) -> dict[str, float]:
     """Per-class rates: the defaults, overridden by a JSON object (DEFECT_RATES). The response
     classes and the limit classes are two draws: the limit classes add up to at most 1, and so
-    do the response classes that can apply to one route."""
+    do the response classes that can apply to one route (route_total)."""
     rates = {d.id: d.default_rate for d in CATALOGUE} | {d.id: d.default_rate for d in LIMIT_CATALOGUE}
     if raw:
         override = json.loads(raw)
@@ -36,13 +36,27 @@ def parse_rates(raw: str | None) -> dict[str, float]:
         raise ValueError("defect rates must be between 0 and 1")
     # One draw per exchange: the classes that can apply to the same route add up to at most 1.
     for _, _, name in ROUTES + PAYMENT_ROUTES:
-        total = sum(rates[d.id] for d in CATALOGUE if d.routes is None or name in d.routes)
+        total = route_total(rates, name)
         if total > 1 + 1e-9:
             raise ValueError(f"response defect rates on {name} add up to {total:.2f}; at most 1 so one draw picks one class")
     total = sum(rates[d.id] for d in LIMIT_CATALOGUE)
     if total > 1 + 1e-9:
         raise ValueError(f"limit defect rates add up to {total:.2f}; at most 1 so one draw picks one class")
     return rates
+
+
+def route_total(rates: dict[str, float], route: str) -> float:
+    """The rates of the classes that can apply to one route; a group of classes that exclude each
+    other (Defect.exclusive) counts once, at its highest rate."""
+    total, groups = 0.0, {}
+    for d in CATALOGUE:
+        if d.routes is not None and route not in d.routes:
+            continue
+        if d.exclusive:
+            groups[d.exclusive] = max(groups.get(d.exclusive, 0.0), rates[d.id])
+        else:
+            total += rates[d.id]
+    return total + sum(groups.values())
 
 
 def request_key(seed: int, ex: Exchange, occurrence: int = 1) -> str:

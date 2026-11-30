@@ -77,7 +77,7 @@ For each defect seed 1..SEEDS, `make campaign` (`scripts/campaign.sh`):
 2. runs the validator and the business-rules job;
 3. ends with one report over all the runs.
 
-At the end it restores the defaults (seed 42, 5 customers, default rates). With 50 customers, a
+At the end it restores the defaults (seed 218, 5 customers, default rates). With 50 customers, a
 run has about 3,400 exchanges.
 
 `make focused-campaign` runs the same steps with other rates for every run (`FOCUSED_RATES`,

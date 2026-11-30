@@ -10,7 +10,7 @@ Input: the validator's exchange log and contract results (JSONL). Output, as Dat
 - gold: business_checks, one row per rule evaluated on an exchange, with outcome pass, finding
   or inconclusive.
 
-The consent rules (decision 53) judge the consent creations by our own reading of the
+The payment rules (decision 57) are payment_rules.py's. The consent rules (decision 53) judge the consent creations by our own reading of the
 permission groups (GROUPS below, from the portal's table; not the transmitter's code), the
 accounts served against the consent's last list, and the business renewals against the run's
 evidence of multiple approvers.
@@ -79,6 +79,8 @@ EXCHANGE_SCHEMA = T.StructType([
     T.StructField("consent", S), T.StructField("request_headers", T.MapType(S, S)),
     T.StructField("request_body", S), T.StructField("status", T.IntegerType()),
     T.StructField("response_headers", T.MapType(S, S)), T.StructField("response_body", S),
+    # The Payments API's signed messages, decoded (unchecked) by the validator.
+    T.StructField("request_message", S), T.StructField("response_message", S),
 ])
 FINDING = T.StructType([T.StructField(n, S) for n in ("rule", "severity", "pointer", "message")])
 CONTRACT_SCHEMA = T.StructType([
@@ -106,7 +108,8 @@ LISTING_BODY = T.StructType([
         T.StructField("accountId", S), T.StructField("transactionId", S),
         T.StructField("creditDebitType", S), T.StructField("completedAuthorisedPaymentType", S),
         T.StructField("transactionAmount", T.StructType([T.StructField("amount", S)])),
-        T.StructField("transactionDateTime", S),
+        T.StructField("transactionDateTime", S), T.StructField("type", S), T.StructField("partieCnpjCpf", S),
+        T.StructField("branchCode", S), T.StructField("number", S), T.StructField("checkDigit", S),
     ]))),
     T.StructField("links", T.StructType([T.StructField("next", S)])),
     T.StructField("meta", T.StructType([T.StructField("totalRecords", T.LongType()),
@@ -191,7 +194,12 @@ def silver(ok: DataFrame) -> dict[str, DataFrame]:
                      F.col("item.creditDebitType").alias("credit_debit_type"),
                      F.col("item.completedAuthorisedPaymentType").alias("payment_type"),
                      F.col("item.transactionAmount.amount").cast(AMOUNT).alias("amount"),
-                     F.col("item.transactionDateTime").alias("transaction_date_time")))
+                     F.col("item.transactionDateTime").alias("transaction_date_time"),
+                     # What the payment rules need: a transaction's type and counterpart, an
+                     # account's branch and number (as a payment's debtorAccount writes them).
+                     F.col("item.type").alias("tx_type"), F.col("item.partieCnpjCpf").alias("partie"),
+                     F.col("item.branchCode").alias("branch_code"),
+                     F.concat(F.col("item.number"), F.coalesce(F.col("item.checkDigit"), F.lit(""))).alias("account_number")))
     histories = (ok.where(F.col("operation") == EXTENSIONS)
                  .withColumn("body", F.from_json("response_body", EXTENSIONS_BODY))
                  .select(*keys, _consent_of_path().alias("consent_id"), F.posexplode("body.data").alias("item_index", "item"))
@@ -518,9 +526,11 @@ def consent_rule_checks(tables: dict[str, DataFrame], ok: DataFrame, summary: Da
 
 def build(exchanges: DataFrame, contract: DataFrame) -> dict[str, DataFrame]:
     """Every table of the run, by name."""
-    tables = bronze(exchanges, contract)
-    ok = usable(tables["exchanges"], tables["contract_results"])
-    tables.update(silver(ok))
+    # Every rule reads the same small tables of one run: cached, so each rule's plan starts from
+    # them instead of parsing the JSON again (the payment rules tripled the time without it).
+    tables = {name: df.cache() for name, df in bronze(exchanges, contract).items()}
+    ok = usable(tables["exchanges"], tables["contract_results"]).cache()
+    tables.update({name: df.cache() for name, df in silver(ok).items()})
     tables["renewals"] = renewals(tables["exchanges"], ok)
     accounts_calls = ok.where(F.col("operation").startswith("accountsGet") & (F.col("status") == 200)
                               & F.col("consent").isNotNull())
@@ -535,6 +545,11 @@ def build(exchanges: DataFrame, contract: DataFrame) -> dict[str, DataFrame]:
     inputs = {**tables, "accounts_calls": accounts_calls, "excluded_pages": excluded_pages,
               "payments_start": payments_start}
     summary = listings(tables["listing_pages"], tables["listing_items"])
-    tables["business_checks"] = (gold(inputs).unionByName(consent_rule_checks(inputs, ok, summary))
+    from payment_rules import payment_rule_checks  # it needs nothing of this module
+
+    data_checks = gold(inputs)
+    balance_checks = data_checks.where(F.col("rule") == "balance.matches-transactions")
+    tables["business_checks"] = (data_checks.unionByName(consent_rule_checks(inputs, ok, summary))
+                                 .unionByName(payment_rule_checks(inputs, summary, balance_checks))
                                  .select(*CHECK_COLUMNS))
     return tables

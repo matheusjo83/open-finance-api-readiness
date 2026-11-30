@@ -115,7 +115,11 @@ each depends on and the questions its design must answer. Suggested order: 21 to
     `cancellation-wrongly-accepted`, `settlement-not-reflected` (passing the contract). The
     payments' draw keyed on the route and its occurrence; the settlement drawn when a payment is
     first served settled.
-  - [ ] Stage 3: the business rules, the classes on, the report gated, the campaigns.
+  - [x] Stage 3: the eight payment rules ([business-rules.md](business-rules.md#payments),
+    decision 57), over every Payments message of the walk as evidence, judged where the contract
+    layer passed; the eleven classes on (contract 0.02, the catalogue's 0.5, the per-customer
+    ones 0.2; the four of `POST /pix/payments` an exclusive group) and in the detection report,
+    gated; `make payments-campaign`.
   - [ ] Stage 4: the suite's payments flavour in the local security campaign, security variants.
   - Scope: the Payments API (payment consent and Pix initiation), pinned from the portal, in the
     transmitter with its status lifecycle; signed request and response bodies (JWS, as FAPI-BR

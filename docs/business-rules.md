@@ -64,6 +64,50 @@ functional left is `SEM_PERMISSOES_FUNCIONAIS_RESTANTES`. Codes are compared as 
 sources give no order between them. A clean run has one kind of inconclusive check by design:
 the renewal of a company with a single approval (`consent.renewal-approvals`).
 
+### Payments
+
+The payment rules (`payment_rules.py`, decision 57) judge the Payments API's exchanges the
+contract layer did not fail, 2xx and 4xx alike: a 422 is an answer of the domain there. Their
+evidence is every Payments exchange with a message, whatever the contract layer said of it: the
+validator logs the signed payload decoded (unchecked, `response_message`), or the body when it
+came as plain JSON, and a message that failed the signature rules still tells what the
+transmitter answered (a bad signature breaks the contract, not the payment).
+
+| Rule | Evaluated on | Finding when | Inconclusive when |
+|---|---|---|---|
+| `payment.idempotent-repeat` | each `POST /pix/payments` with the `x-idempotency-key` and the `data` of an earlier one answered 201 | not a 201 with that payment's `paymentId` | that earlier answer has no `paymentId` |
+| `payment.idempotency-conflict` | each `POST /pix/payments` with the key of an earlier one answered (201, or a 422 but `ERRO_IDEMPOTENCIA`), and other `data` | not a 422 `ERRO_IDEMPOTENCIA` | — |
+| `payment.matches-consent` | each `POST /pix/payments` answered 201 | its amount or creditor account (ispb, issuer, number, type) differs from the consent's as last served before it | the consent was not served before |
+| `payment.consent-authorised` | each `POST /pix/payments` answered 201 whose key was not sent before | the consent was last read before it in another status than `AUTHORISED` (`PARTIALLY_ACCEPTED`: a second approval missing) | the consent was not served before |
+| `payment.consent-consumed` | each read of a payment consent after a payment of it was answered (201, or a 422 but `ERRO_IDEMPOTENCIA` and `CONSENTIMENTO_PENDENTE_AUTORIZACAO`) while it was last read `AUTHORISED` | not `CONSUMED` | — |
+| `payment.status-order` | each `GET /pix/payments/{id}` | its status comes before one served earlier for the payment (`RCVD`, then `PDNG`/`ACCP`/`SCHD`, then the final `ACSC`/`RJCT`/`CANC`), or it differs from a final one | — |
+| `payment.cancellation-allowed` | each `PATCH /pix/payments/{id}`; each `PATCH /consents/{id}/pix/payments` | a 200 for a payment last served other than `SCHD` or `PDNG`, or served final before; a 202 for a consent none of whose served payments is | the payment, or any payment of the consent, was not served before |
+| `payment.settlement-reflected` | each page of a whole history and each balance of the debtor account, read after a payment of it was first served `ACSC` | the history has fewer PIX debits of the amount, the day and the creditor than the settlements before it; the balance is not the last balance before the first settlement that agreed with its history (`balance.matches-transactions` passed) less the amounts settled since | the history is not whole (a page missing or excluded, a repeated item); no such balance before |
+
+The debtor account is found by the accounts listing (`branchCode` and `number` with
+`checkDigit` as the payment's `debtorAccount` writes them). The proxy's settlement class keeps
+the balance and the history agreeing with each other, so `balance.matches-transactions` passes
+on them: only the payment tells. A history page is judged as a whole; the walk reads the history
+after the settlement in one page of 1000.
+
+The payment classes map to these rules:
+
+- `idempotency-ignored`: `payment.idempotent-repeat`;
+- `idempotency-conflict-accepted`: `payment.idempotency-conflict`, and
+  `payment.matches-consent` (the payment accepted is the conflicting one, of another amount);
+- `payment-diverges-accepted`: `payment.matches-consent`;
+- `pending-approval-paid`: `payment.consent-authorised`;
+- `consent-not-consumed`: `payment.consent-consumed`;
+- `status-regression`: `payment.status-order`;
+- `cancellation-wrongly-accepted`: `payment.cancellation-allowed`;
+- `settlement-not-reflected`: `payment.settlement-reflected`, on the balance and on the history.
+
+The three contract classes (`bad-signature`, `wrong-claims`, `unsigned-response`) are the
+signature rules' ([validator.md](validator.md)). The rules know no more of the transmitter than
+the walk sees: a status served after a final one is not believed (a regressed `SCHD` does not
+make a cancelled payment cancellable again), and a payment answered 201 on a consent last read
+`PARTIALLY_ACCEPTED` does not consume it.
+
 A *listing* is the set of pages of one request. Its pages share the walk, the consent, the path,
 the page size and the query apart from `page`. A listing is complete when it has pages 1..n and
 the last one has no next link. The walk orders the calls with `seq` and reads every consent
@@ -87,7 +131,9 @@ from detections and misses (strict and conditional recall).
 ## Tables
 
 All in the Iceberg catalog `lake`, namespace `ofb`, partitioned by `run_id`. Each run replaces
-its own partition (`overwritePartitions`), so a rerun does not duplicate rows.
+its own partition (`overwritePartitions`), so a rerun does not duplicate rows. A column the
+job adds to a table (the messages of `exchanges`, decision 57) is added to the existing table
+first, null in its older partitions.
 
 | Layer | Table | One row per |
 |---|---|---|
@@ -96,7 +142,7 @@ its own partition (`overwritePartitions`), so a rerun does not duplicate rows.
 | silver | `consent_reads` | consent read that passed the contract layer: `consent_id`, `consent_status`, `expiration_ts` |
 | silver | `balances` | balances response: `account_id`, `available_amount` (decimal) |
 | silver | `listing_pages` | page: `listing`, `page`, `page_size`, `has_next`, `total_records`, `total_pages`, `item_count`, booking window |
-| silver | `listing_items` | item of a page: `item_id`, `credit_debit_type`, `payment_type`, `amount`, `transaction_date_time` |
+| silver | `listing_items` | item of a page: `item_id`, `credit_debit_type`, `payment_type`, `amount`, `transaction_date_time`, `tx_type`, `partie` (a transaction's counterpart), `branch_code`, `account_number` (an account's) |
 | silver | `extension_items` | renewal in a history page that passed the contract layer: `consent_id`, `item_index`, `expiration_ts`, `previous_ts`, `request_ts` |
 | silver | `renewals` | renewal answered 201: `consent_id`, `requested_ts` (from the walk's request body), `usable` (its response passed the contract layer) |
 | gold | `business_checks` | rule evaluated on an exchange: `rule`, `outcome` (`pass`, `finding`, `inconclusive`), `pointer`, `detail` |

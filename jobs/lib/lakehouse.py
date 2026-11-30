@@ -47,10 +47,15 @@ def session(app_name: str) -> SparkSession:
 
 def replace_partitions(spark: SparkSession, table: str, df, column: str = "run_id") -> None:
     """Writes df to an Iceberg table partitioned by `column`, replacing the partitions it holds;
-    creates the table on the first write. Reruns therefore do not duplicate rows."""
+    creates the table on the first write. Reruns therefore do not duplicate rows. Columns df has
+    and the table does not are added to the table first (null in its older rows)."""
     from pyspark.sql import functions as F
 
     if spark.catalog.tableExists(table):
+        existing = {f.name for f in spark.table(table).schema.fields}
+        for f in df.schema.fields:
+            if f.name not in existing:
+                spark.sql(f"ALTER TABLE {table} ADD COLUMN {f.name} {f.dataType.simpleString()}")
         df.writeTo(table).overwritePartitions()
     else:
         df.writeTo(table).partitionedBy(F.col(column)).create()

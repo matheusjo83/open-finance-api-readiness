@@ -169,6 +169,9 @@ class Defect:
     tags: list[str] = field(default_factory=list)
     # The routes it can apply to (None: every route), for the check of the rates (selection.py).
     routes: frozenset[str] | None = None
+    # Classes of one group never apply to the same response (their conditions exclude each
+    # other): the check of the rates counts a group once, at its highest rate (selection.py).
+    exclusive: str | None = None
 
 
 def _items(ex: Exchange) -> list[tuple[str, dict]]:

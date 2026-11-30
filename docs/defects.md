@@ -65,7 +65,8 @@ checking it, and a class that changes the message signs it again with the transm
 `proxy-security` that `make auth-deploy` writes). So a business class is a well-signed message
 valid against the specification, and only the three contract classes break the signature.
 Without the key, no payment class applies (`services/proxy/src/defect_proxy/payment_defects.py`,
-decision 56). Their default rate is 0 until their business rules come (item 21, stage 3).
+decision 56). Their business rules are the [payment rules](business-rules.md#payments)
+(decision 57).
 
 | Class | Layer | Applies to | What changes | Variants |
 |---|---|---|---|---|
@@ -86,6 +87,17 @@ first served as settled (`ACSC`), with the key of that read and the class name, 
 every balances or transactions response of the debtor's account is changed and labelled. The
 proxy finds the account by the branch and number the accounts listing served earlier in the
 walk; one it never saw listed is left alone.
+
+Default rates (decision 57). The contract classes apply to every signed response, about a
+hundred per walk: 0.02 each. Five business classes apply to one or two exchanges of the walk's
+catalogue: 0.5 each (`idempotency-ignored`, `idempotency-conflict-accepted`,
+`payment-diverges-accepted`, `pending-approval-paid`, `cancellation-wrongly-accepted`; the
+consent-level and the payment-level cancellation are one class). Three apply once per customer
+or more: `consent-not-consumed`, `status-regression` and `settlement-not-reflected`, 0.2 each.
+The four classes of `POST /pix/payments` never apply to the same response (the repeat of a key
+answered 201, and three refusals by their code): they are one exclusive group (`Defect.exclusive`),
+which the check of the rates counts once, at its highest rate, so `payments.create` adds up to
+0.06 + 0.5.
 
 What the classes need, the proxy remembers as it serves, in its run: the statuses served per
 payment, the last payment and payment consent served, the idempotency keys answered 201, the
@@ -161,7 +173,7 @@ on `POST /_proxy/flush` and at shutdown. A failed write keeps the records for th
 | Variable | Default | |
 |---|---|---|
 | `UPSTREAM` | `http://transmitter.ofb.svc` | The transmitter |
-| `DEFECT_SEED` | `42` | Seed of the selection |
+| `DEFECT_SEED` | `218` | Seed of the selection (the CI run's; decision 57) |
 | `DEFECT_RATES` | the defaults above | JSON overrides |
 | `RUN_ID` | generated | Label prefix |
 | `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `LABELS_BUCKET`, `AWS_REGION` | SeaweedFS, `lakehouse` | Label store (`labels-credentials` Secret) |

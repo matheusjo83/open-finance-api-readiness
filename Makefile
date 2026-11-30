@@ -80,7 +80,7 @@ HELM_INSTALL := helm upgrade --install --wait --timeout 5m
 .PHONY: tools specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
   security-test security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
-  validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign reports \
+  validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign payments-campaign reports \
   up smoke diagnose down
 
 tools: $(BIN)/kind $(BIN)/helm $(BIN)/kubectl
@@ -484,6 +484,15 @@ campaign:
 FOCUSED_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0.3, "broken-pagination": 0.25, "consent-not-enforced": 0.1, "transaction-outside-window": 0.05, "broken-extension-history": 0.15, "extension-not-reflected": 0.15, "permission-rule-ignored": 0.3, "wrong-permission-error": 0.3, "permissions-not-trimmed": 0.3, "pending-resource-served": 0.4, "multiple-approval-ignored": 0.5}
 focused-campaign:
 	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),focused-$$(date -u +%Y%m%d))" '$(FOCUSED_RATES)'
+
+# A payments campaign: the same, with the data APIs' classes off and the Payments API's at their
+# defaults (decision 57), to measure the payment rules on many settlements, repeats and
+# cancellations. PAYMENTS_CUSTOMERS customers: each settles a Pix (two logins and about twenty
+# exchanges); the catalogue is once per walk.
+PAYMENTS_CUSTOMERS ?= 20
+PAYMENTS_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0, "broken-pagination": 0, "consent-not-enforced": 0, "transaction-outside-window": 0, "broken-extension-history": 0, "extension-not-reflected": 0, "permission-rule-ignored": 0, "wrong-permission-error": 0, "permissions-not-trimmed": 0, "pending-resource-served": 0, "multiple-approval-ignored": 0}
+payments-campaign:
+	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(PAYMENTS_CUSTOMERS)" "$(or $(REPORT_NAME),payments-$$(date -u +%Y%m%d))" '$(PAYMENTS_RATES)'
 
 up: platform image transmitter-deploy proxy-deploy auth-deploy
 

@@ -20,6 +20,7 @@ spec:
     pyFiles:
       - local:///opt/jobs/lib/lakehouse.py
       - local:///opt/jobs/business/rules.py
+      - local:///opt/jobs/business/payment_rules.py
   sparkConf:
     # Small inputs: a few shuffle partitions instead of 200.
     spark.sql.shuffle.partitions: "4"
