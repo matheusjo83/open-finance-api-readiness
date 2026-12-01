@@ -41,6 +41,7 @@ def findings(run):
     return [c for c in run.checks if c["outcome"] == "finding"]
 
 
+@pytest.mark.xdist_group("clean")
 def test_clean_run_has_no_findings(runs):
     run = runs("clean")
     assert findings(run) == []
@@ -60,6 +61,7 @@ def test_clean_run_has_no_findings(runs):
     assert by_rule["consent.enforced"] > 0
 
 
+@pytest.mark.xdist_group("clean")
 def test_silver_tables(runs):
     run = runs("clean")
     assert run.tables["consent_reads"].where("consent_status != 'AUTHORISED'").count() >= 3
@@ -69,7 +71,8 @@ def test_silver_tables(runs):
     assert pages.where("page > 1").count() > 0, "no multi-page listing in the walk"
 
 
-@pytest.mark.parametrize("defect_id", list(EXPECTED_RULE))
+# Each class's run in its own group (xdist), as the run is built for this test only.
+@pytest.mark.parametrize("defect_id", [pytest.param(d, marks=pytest.mark.xdist_group(d)) for d in EXPECTED_RULE])
 def test_business_defects_are_found(defect_id, runs):
     run = runs(defect_id)
     injected = {i for i, label in run.label_of.items() if label["defect_class"] == defect_id}
@@ -84,6 +87,7 @@ def test_business_defects_are_found(defect_id, runs):
         assert any(rule.startswith(EXPECTED_RULE[defect_id]) for rule in flagged[i]), (run.label_of[i], flagged[i])
 
 
+@pytest.mark.xdist_group("broken-pagination")
 def test_pagination_variants_each_have_their_rule(runs):
     run = runs("broken-pagination")
     rule_of = {"duplicate-item": "pagination.duplicate-item", "missing-next": "pagination.missing-next",
@@ -99,6 +103,7 @@ def test_pagination_variants_each_have_their_rule(runs):
     assert variants == set(rule_of)
 
 
+@pytest.mark.xdist_group("default")
 def test_contract_failures_are_left_out(runs):
     run = runs("default")
     failed = {r["interaction_id"] for r in run.contract.where("verdict = 'fail'").collect()}
@@ -106,6 +111,7 @@ def test_contract_failures_are_left_out(runs):
     assert not failed & {c["interaction_id"] for c in run.checks}
 
 
+@pytest.mark.xdist_group("broken-pagination")
 def test_missing_next_is_inconclusive_when_the_later_pages_were_left_out(runs):
     """A full page without a next link, whose later pages all failed the contract layer: the rule
     has no evidence either way (found in the reference campaign of 2026-11-19)."""
@@ -129,6 +135,7 @@ def test_missing_next_is_inconclusive_when_the_later_pages_were_left_out(runs):
     assert any(c["interaction_id"] == target and c["rule"] == "pagination.missing-next" for c in findings(run))
 
 
+@pytest.mark.xdist_group("consent-not-enforced")
 def test_consent_state_survives_one_failed_read(runs):
     """Each consent is read twice before use (decision 33): with one read failed by the contract
     layer the rule still decides from the other; with both failed it is inconclusive."""
@@ -155,6 +162,7 @@ def test_consent_state_survives_one_failed_read(runs):
     assert outcome(reads) == "inconclusive"
 
 
+@pytest.mark.xdist_group("extension-not-reflected")
 def test_renewal_left_out_makes_the_extension_rules_inconclusive(runs):
     """When the last renewal's 201 failed the contract layer, the rules cannot know which
     expiration to expect: the read is inconclusive (the chain of the history is still judged)."""
@@ -211,6 +219,7 @@ def test_our_reading_of_the_groups(spark, asked, business, codes, grant):
         assert sorted(row["grant"]) == sorted(grant)
 
 
+@pytest.mark.xdist_group("clean")
 def test_balances_after_the_payments_are_checked_on_their_side(runs):
     """A settled Pix lowers the account during the walk (decision 55): the balances read after
     the payments are checked against a history read after them too, and pass; those before, against
@@ -232,6 +241,7 @@ def test_balances_after_the_payments_are_checked_on_their_side(runs):
     assert sum(1 for values in amounts.values() if len(values) == 2) == 5
 
 
+@pytest.mark.xdist_group("payments")
 def test_payment_defects_are_found(runs):
     """Every payment class of the run, each exchange found by its rule, nothing else found."""
     run = runs("payments")
@@ -263,6 +273,7 @@ def _with_failed(run, interaction_ids):
     return [r.asDict() for r in build(run.exchanges, contract)["business_checks"].collect()]
 
 
+@pytest.mark.xdist_group("payments")
 def test_a_message_the_contract_failed_is_still_evidence(runs):
     """The cancellation's 200 CANC failed by the contract layer (a bad signature, say) still tells
     that the payment was cancelled: the SCHD read after it is a regression all the same."""
@@ -278,6 +289,7 @@ def test_a_message_the_contract_failed_is_still_evidence(runs):
     assert not any(c["interaction_id"] == cancel["interaction_id"] for c in checks)
 
 
+@pytest.mark.xdist_group("payments")
 def test_a_balance_without_its_reference_is_inconclusive(runs):
     """The balance read before the payments, left out by the contract layer: the balance read
     after the settlement has nothing to be compared with."""

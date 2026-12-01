@@ -87,9 +87,13 @@ jobs:
       - uses: actions/checkout@v7
 
       # kind, helm and kubectl at the versions pinned in the Makefile.
+      # kind, helm and kubectl, and the platform's charts (.cache/charts), at the versions and
+      # sums pinned in the Makefile.
       - uses: actions/cache@v6
         with:
-          path: .bin
+          path: |
+            .bin
+            .cache/charts
           key: tools-${{ hashFiles('Makefile') }}
 
       - name: Platform (kind, CloudNativePG, SeaweedFS, Spark Operator)

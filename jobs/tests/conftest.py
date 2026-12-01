@@ -25,9 +25,9 @@ def spark():
         pytest.exit(f"{RUNS} has no exported runs: run `make jobs-test` at the repository root", returncode=2)
     session = (SparkSession.builder.master("local[2]").appName("jobs-tests")
                .config("spark.sql.shuffle.partitions", "2").config("spark.ui.enabled", "false")
-               # The session caches the tables of every exported run (eight since the renewal
-               # classes); the default 1g heap ran out on a CI runner (decision 38).
-               .config("spark.driver.memory", "2g")
+               # The default 1g heap ran out on a CI runner (decision 38); with 2g the session's
+               # garbage collection made one build take 68 s instead of 15 (v3.1.0).
+               .config("spark.driver.memory", "3g")
                .config("spark.sql.session.timeZone", "UTC").getOrCreate())
     session.sparkContext.setLogLevel("ERROR")
     yield session
@@ -96,3 +96,14 @@ def history(spark, tmp_path_factory):
                         "--partitions", "4"], spark=spark) == 0
     return f"file://{source}", "history-s1-90d-20x1"
 
+
+
+
+def pytest_collection_modifyitems(items):
+    """The tests run in two workers (make jobs-test: pytest-xdist, --dist loadgroup), each with a
+    session of its own. A test that builds an exported run carries the run's group
+    (`xdist_group`), so each run is built by one worker only; the others are grouped by module,
+    so a session fixture (the generated history) is made once."""
+    for item in items:
+        if item.get_closest_marker("xdist_group") is None:
+            item.add_marker(pytest.mark.xdist_group(item.module.__name__))

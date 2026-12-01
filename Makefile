@@ -33,8 +33,18 @@ UV_VERSION := 0.13.6
 UV_SHA256 := f29c3e94ffabd7e6f3ba521dba169a9b7ec12100bf3257087f0f24f6123f3645
 
 CNPG_CHART_VERSION := 0.29.1
+CNPG_CHART_SHA256 := b53d3991fe84bcf38767e7702cae78666265427a127a26fff168ab4207d2b1df
 SEAWEEDFS_CHART_VERSION := 4.54.0
+SEAWEEDFS_CHART_SHA256 := 83d6e56164284c26be7fc5a8cb635bd7b829c1ea78db360e14b606823290ee6c
 SPARK_OPERATOR_CHART_VERSION := 2.6.0
+SPARK_OPERATOR_CHART_SHA256 := 9a436e1020952fa299ca642dead1a221880dcd3ece40347a386a6f370bd55a94
+# The charts as files, pinned by SHA-256 and kept between runs (CI caches the folder): helm
+# fetching them at install had no retry, and GitHub's release downloads behind two of the
+# repositories failed twice in a day (618 jwt:expired).
+CHARTS := .cache/charts
+CNPG_CHART := $(CHARTS)/cloudnative-pg-$(CNPG_CHART_VERSION).tgz
+SEAWEEDFS_CHART := $(CHARTS)/seaweedfs-$(SEAWEEDFS_CHART_VERSION).tgz
+SPARK_OPERATOR_CHART := $(CHARTS)/spark-operator-$(SPARK_OPERATOR_CHART_VERSION).tgz
 
 # Official Open Finance Brasil specifications, pinned by commit and SHA-256. Downloaded, not
 # vendored: the upstream repository declares no license.
@@ -77,7 +87,7 @@ SPECTRAL := docker run --rm -v $(CURDIR)/specs:/specs:ro -w /specs $(SPECTRAL_IM
 
 HELM_INSTALL := helm upgrade --install --wait --timeout 5m
 
-.PHONY: tools specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
+.PHONY: tools charts specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
   security-test security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
   validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign payments-campaign reports \
@@ -113,6 +123,28 @@ $(BIN)/kubectl:
 	chmod +x $@.tmp && mv $@.tmp $@
 
 # Re-downloaded when the Makefile changes, so a new commit or checksum is always applied.
+# A chart: helm pull <name> from <repo> at <version>, five attempts, then its SHA-256.
+define fetch_chart
+mkdir -p $(@D)/tmp
+for i in 1 2 3 4 5; do \
+  helm pull $(1) --repo $(2) --version $(3) -d $(@D)/tmp && break; \
+  [ $$i -lt 5 ] || exit 1; echo "helm pull $(1) failed ($$i/5), retrying in 5s"; sleep 5; \
+done
+echo "$(4)  $(@D)/tmp/$(@F)" | sha256sum -c --quiet
+mv $(@D)/tmp/$(@F) $@
+endef
+
+$(CNPG_CHART): | $(BIN)/helm
+	$(call fetch_chart,cloudnative-pg,https://cloudnative-pg.github.io/charts,$(CNPG_CHART_VERSION),$(CNPG_CHART_SHA256))
+
+$(SEAWEEDFS_CHART): | $(BIN)/helm
+	$(call fetch_chart,seaweedfs,https://seaweedfs.github.io/seaweedfs/helm,$(SEAWEEDFS_CHART_VERSION),$(SEAWEEDFS_CHART_SHA256))
+
+$(SPARK_OPERATOR_CHART): | $(BIN)/helm
+	$(call fetch_chart,spark-operator,https://kubeflow.github.io/spark-operator,$(SPARK_OPERATOR_CHART_VERSION),$(SPARK_OPERATOR_CHART_SHA256))
+
+charts: $(CNPG_CHART) $(SEAWEEDFS_CHART) $(SPARK_OPERATOR_CHART)
+
 define fetch_spec
 mkdir -p $(@D)
 $(CURL) -o $@.tmp $(1)
@@ -181,20 +213,18 @@ cluster: tools
 	kubectl wait node --all --for=condition=Ready --timeout=3m
 	kubectl apply -f infra/k8s/namespaces.yaml
 
-platform: cluster
+platform: cluster charts
 	kubectl apply -f infra/k8s/dev-credentials.yaml -f infra/k8s/lakehouse-config.yaml
-	$(HELM_INSTALL) cnpg cloudnative-pg --repo https://cloudnative-pg.github.io/charts \
-	  --version $(CNPG_CHART_VERSION) -n cnpg-system --create-namespace -f infra/helm/cloudnative-pg.yaml
+	$(HELM_INSTALL) cnpg $(CNPG_CHART) -n cnpg-system --create-namespace -f infra/helm/cloudnative-pg.yaml
 	# helm --wait returns when the operator pod is Ready, which can be before the API server
 	# reaches its admission webhook; retry until the webhook accepts the Cluster.
 	for i in $$(seq 1 12); do \
 	  kubectl apply -f infra/k8s/catalog-db.yaml && break; \
 	  [ $$i -lt 12 ] || exit 1; echo "CNPG webhook not reachable yet ($$i/12), retrying in 5s"; sleep 5; \
 	done
-	$(HELM_INSTALL) seaweedfs seaweedfs --repo https://seaweedfs.github.io/seaweedfs/helm \
-	  --version $(SEAWEEDFS_CHART_VERSION) -n storage -f infra/helm/seaweedfs.yaml
-	$(HELM_INSTALL) spark-operator spark-operator --repo https://kubeflow.github.io/spark-operator \
-	  --version $(SPARK_OPERATOR_CHART_VERSION) -n spark-operator --create-namespace -f infra/helm/spark-operator.yaml
+	$(HELM_INSTALL) seaweedfs $(SEAWEEDFS_CHART) -n storage -f infra/helm/seaweedfs.yaml
+	$(HELM_INSTALL) spark-operator $(SPARK_OPERATOR_CHART) -n spark-operator --create-namespace \
+	  -f infra/helm/spark-operator.yaml
 	kubectl -n storage wait cluster.postgresql.cnpg.io/iceberg-catalog --for=condition=Ready --timeout=5m
 
 # The Spark image's jars, checked against images/spark/jars.sha256 (kept when already right).
@@ -359,7 +389,8 @@ proxy-smoke:
 jobs-test: $(BIN)/uv specs
 	rm -rf jobs/tests/.runs
 	cd services/validator && uv run --locked python -W ignore -m tests.export_runs ../../jobs/tests/.runs
-	cd jobs && uv run --locked pytest
+	@# Two workers, each run built by one of them (jobs/tests/conftest.py): 341 to 203 s locally.
+	cd jobs && uv run --locked pytest -n 2 --dist loadgroup
 
 # The pinned specs go in as a named build context (they are outside services/validator).
 validator-image: cluster specs
