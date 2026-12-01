@@ -143,6 +143,10 @@ Designed on 2026-11-30, for v3.1.0.
     date for a scheduled one), not the day in Brasília; CI's security check without the payment gaps; the
     jobs' tests in CI back to 300 seconds or less.
   - Left out: the payments measured by the history and the operational job (`endpoints.measured`).
+  - Stage 1 (#51): the holder's reports, written by the proxy, eight classes at rate 0. Stage 2
+    (decision 61): the eight rules `reporting.*` in the business-rules job, the detection report's
+    `reporting` layer gated, default rates 0.12, the jobs' tests over a run with all eight. Next: a
+    reference campaign, then v3.1.0.
 
 ## Later
 

@@ -258,8 +258,9 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         if response.status_code != 200:
             return
         now = clock()
-        events = sorted(response.json().get("events", []) + synthetic_events,
-                        key=lambda e: (e["eventDateTime"], e["paymentId"]))
+        # By time only (a stable sort): events of the same instant keep the order the transmitter
+        # recorded them in, so a payment's ordinal, and its draw, do not hang on its random id.
+        events = sorted(response.json().get("events", []) + synthetic_events, key=lambda e: e["eventDateTime"])
         for payment in payments_of(events):
             if payment.payment_id in reported_payments:
                 continue

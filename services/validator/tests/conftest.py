@@ -55,9 +55,9 @@ def signing() -> dict:
     return signing_for(RUN_ID)
 
 
-def make_transmitter(signing: dict, **kwargs):
+def make_transmitter(signing: dict, customers: int = 5, **kwargs):
     """The transmitter in process: the clock stands still, so payments settle at once."""
-    return create_transmitter(seed=42, customers=5, clock=lambda: NOW, signer=signing["transmitter"],
+    return create_transmitter(seed=42, customers=customers, clock=lambda: NOW, signer=signing["transmitter"],
                               directory=signing["transmitter_directory"], settlement=timedelta(0),
                               audiences=("http://testserver",), **kwargs)
 

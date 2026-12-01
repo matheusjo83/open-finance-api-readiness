@@ -22,7 +22,9 @@ most one defect per payment. The classes, by the portal's pages of 2026-11-17:
   `status-report-missing` (no report of the payment), `payment-type-mismatch` (another
   `paymentType`), `final-status-mismatch` (another final state), `reason-missing` (an RJCT or a
   CANC without its `statusReasonCode`), `schd-missing` (a scheduled payment neither rejected nor
-  cancelled without its SCHD);
+  cancelled without its SCHD). A scheduled payment the walk leaves SCHD has no other report, so
+  leaving its SCHD out leaves nothing: such a payment is `schd-missing`'s, the more specific
+  class, and `status-report-missing` takes the others (decision 61);
 - `status-report-late`: sent after the deadline (1215954945);
 - `status-report-discarded`: a report the PCM discards (2253488217): an `eventDateTime` older
   than 7 days or more than 5 minutes ahead of the sending, a property outside the contract;
@@ -92,13 +94,18 @@ class Reported:
     detail: str | None = None
 
 
+# Every class at 0.12 by default (decision 61): one draw per payment, so they add up to 0.96 and
+# the CI's walk, about ten payments, gets some of them; the jobs' tests and the campaign get all.
+DEFAULT_RATE = 0.12
+
+
 @dataclass(frozen=True)
 class StatusDefect:
     id: str
     description: str
     applies: Callable[[Payment], bool]
     inject: Callable[[Reported, Payment, random.Random], None]
-    default_rate: float = 0.0
+    default_rate: float = DEFAULT_RATE
     layer: str = "reporting"
 
 
@@ -188,13 +195,18 @@ def _with_reason(p: Payment) -> bool:
     return any(s in ("RJCT", "CANC") for s in p.statuses)
 
 
+def _schd_applies(p: Payment) -> bool:
+    return p.scheduled and "SCHD" in p.statuses and not _with_reason(p)
+
+
 STATUS_CATALOGUE = (
-    StatusDefect("status-report-missing", "No status report of the payment", lambda p: True, _missing),
+    StatusDefect("status-report-missing", "No status report of the payment",
+                 lambda p: not _schd_applies(p), _missing),
     StatusDefect("payment-type-mismatch", "The status reports carry another paymentType", lambda p: True, _type),
     StatusDefect("final-status-mismatch", "The final state reported is another", lambda p: p.final is not None, _final),
     StatusDefect("reason-missing", "An RJCT or a CANC reported without its statusReasonCode", _with_reason, _reason),
     StatusDefect("schd-missing", "A scheduled payment, neither rejected nor cancelled, without its SCHD",
-                 lambda p: p.scheduled and "SCHD" in p.statuses and not _with_reason(p), _schd),
+                 _schd_applies, _schd),
     StatusDefect("status-report-late", "A report sent after 08:00 in Brasília of the day after its event",
                  lambda p: True, _late),
     StatusDefect("status-report-discarded", "A report the PCM discards (its eventDateTime, a property)",

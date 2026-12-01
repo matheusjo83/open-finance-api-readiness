@@ -7,7 +7,7 @@ lake.ofb.detection_{by_layer,by_class,by_rule,matrix}, partitioned by report nam
 Markdown report to <source>/reports/<name>/report.md. Prints both.
 
 Usage: job.py --runs <id>[,<id>...] [--name <report>] [--source s3a://lakehouse] [--gate]
---gate fails the job when an invariant breaks (precision 1 in both layers, conditional recall
+--gate fails the job when an invariant breaks (precision 1 in every layer, conditional recall
 1 in every class).
 """
 
@@ -111,7 +111,8 @@ def main() -> int:
     write_text(spark, uri, report)
 
     print(report, flush=True)
-    print("REPORT " + json.dumps({"name": name, "runs": runs, "exchanges": agg["exchanges"], "markdown": uri,
+    print("REPORT " + json.dumps({"name": name, "runs": runs, "exchanges": agg["exchanges"],
+                                  "payments": agg["payments"], "markdown": uri,
                                   "layers": {r["layer"]: {"precision": r["precision"], "recall_strict": r["recall_strict"],
                                                           "recall_conditional": r["recall_conditional"]}
                                              for r in metrics["by_layer"]},

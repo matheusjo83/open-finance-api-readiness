@@ -1,11 +1,13 @@
 """Detection metrics (docs/report.md): what each layer found, against the proxy's labels.
 
-The unit is the exchange (interaction_id). A label marks an exchange positive for its defect
-class; each class belongs to one layer and is measured against that layer:
+The unit is the exchange (interaction_id), and for the payment status reports the payment
+(`payment-status:<paymentId>`, v3.1.0). A label marks a unit positive for its defect class; each
+class belongs to one layer and is measured against that layer:
 
 - contract layer: flagged when the contract verdict is fail or warn;
 - business layer: flagged with at least one finding; inconclusive when none, but a rule could
-  not decide.
+  not decide;
+- reporting layer: the same, with the `reporting.` rules over the payments (decision 61).
 
 Per class: detected, inconclusive, missed, recall (strict: inconclusive counts as missed;
 conditional: over the conclusive positives). Per rule: precision against the classes the rule
@@ -31,8 +33,15 @@ BUSINESS_CLASSES = ["inconsistent-balance", "broken-pagination", "consent-not-en
                     "multiple-approval-ignored", "idempotency-ignored", "idempotency-conflict-accepted",
                     "payment-diverges-accepted", "pending-approval-paid", "consent-not-consumed", "status-regression",
                     "cancellation-wrongly-accepted", "settlement-not-reflected"]
+REPORTING_CLASSES = ["status-report-missing", "payment-type-mismatch", "final-status-mismatch", "reason-missing",
+                     "schd-missing", "status-report-late", "status-report-discarded", "invalid-reason-code"]
 CONTRACT_PREFIXES = ("schema.", "interaction-id.", "strict.", "signature.")
-LAYER_OF = {**{c: "contract" for c in CONTRACT_CLASSES}, **{c: "business" for c in BUSINESS_CLASSES}}
+REPORTING_PREFIX = "reporting."
+REPORTING_ROUTE = "payment-status"
+LAYERS = ("contract", "business", "reporting")
+ALL_CLASSES = CONTRACT_CLASSES + BUSINESS_CLASSES + REPORTING_CLASSES
+LAYER_OF = {**{c: "contract" for c in CONTRACT_CLASSES}, **{c: "business" for c in BUSINESS_CLASSES},
+            **{c: "reporting" for c in REPORTING_CLASSES}}
 # The classes each rule is meant to find (precision per rule). The schema rules for status,
 # content type and operation aim at no class in particular: any contract defect counts.
 TARGETS = {
@@ -67,6 +76,8 @@ TARGETS = {
     "payment.status-order": ["status-regression"],
     "payment.cancellation-allowed": ["cancellation-wrongly-accepted"],
     "payment.settlement-reflected": ["settlement-not-reflected"],
+    # The payment status reports (decision 61): one rule per class.
+    **{f"{REPORTING_PREFIX}{c}": [c] for c in REPORTING_CLASSES},
 }
 CLEAN = "clean"
 Z = 1.959964  # 95 %
@@ -85,27 +96,44 @@ def wilson(successes: int, total: int) -> tuple[float | None, float | None, floa
     return p, low, high
 
 
-def per_exchange(exchanges: DataFrame, contract: DataFrame, checks: DataFrame, labels: DataFrame) -> DataFrame:
-    """One row per exchange: its label and what each layer said."""
-    business = checks.groupBy("interaction_id").agg(
-        F.max(F.col("outcome") == "finding").alias("business_flagged"),
-        F.max(F.col("outcome") == "inconclusive").alias("business_inconclusive"),
+def _said(checks: DataFrame, layer: str) -> DataFrame:
+    """Per unit, what a layer's rules said: flagged, inconclusive, the rules that found."""
+    return checks.groupBy("interaction_id").agg(
+        F.max(F.col("outcome") == "finding").alias(f"{layer}_flagged"),
+        F.max(F.col("outcome") == "inconclusive").alias(f"{layer}_inconclusive"),
         F.array_sort(F.array_distinct(F.collect_list(F.when(F.col("outcome") == "finding", F.col("rule")))))
-        .alias("business_rules"))
+        .alias(f"{layer}_rules"))
+
+
+def per_exchange(exchanges: DataFrame, contract: DataFrame, checks: DataFrame, labels: DataFrame) -> DataFrame:
+    """One row per unit (an exchange, or a payment of the status reports): its label and what each
+    layer said."""
+    reporting = F.col("rule").startswith(REPORTING_PREFIX)
+    business, status = _said(checks.where(~reporting), "business"), _said(checks.where(reporting), "reporting")
     verdicts = contract.select("interaction_id", F.col("verdict").alias("contract_verdict"),
                                F.col("rules").alias("contract_rules"))
-    return (exchanges.select("run_id", "interaction_id", "operation", "status")
+    # Every payment the proxy reported on is labelled, clean or not: the payments are the units.
+    payments = (labels.where(F.col("route") == REPORTING_ROUTE)
+                .select("run_id", "interaction_id", F.lit(REPORTING_ROUTE).alias("operation"),
+                        F.lit(None).cast("int").alias("status")))
+    empty = F.array().cast("array<string>")
+
+    def flag(layer: str) -> list:
+        flagged = F.coalesce(f"{layer}_flagged", F.lit(False))
+        return [flagged.alias(f"{layer}_flagged"),
+                (F.coalesce(f"{layer}_inconclusive", F.lit(False)) & ~flagged).alias(f"{layer}_inconclusive")]
+    return (exchanges.select("run_id", "interaction_id", "operation", "status").unionByName(payments)
             .join(labels.select("interaction_id", "defect_class", "defect_layer"), "interaction_id", "left")
             .join(verdicts, "interaction_id", "left").join(business, "interaction_id", "left")
+            .join(status, "interaction_id", "left")
             .select("run_id", "interaction_id", "operation", "status",
                     F.coalesce("defect_class", F.lit(CLEAN)).alias("label"),
                     F.col("defect_layer"),
-                    F.col("contract_verdict").isin("fail", "warn").alias("contract_flagged"),
-                    F.coalesce("business_flagged", F.lit(False)).alias("business_flagged"),
-                    (F.coalesce("business_inconclusive", F.lit(False)) & ~F.coalesce("business_flagged", F.lit(False)))
-                    .alias("business_inconclusive"),
-                    F.coalesce("contract_rules", F.array().cast("array<string>")).alias("contract_rules"),
-                    F.coalesce("business_rules", F.array().cast("array<string>")).alias("business_rules")))
+                    F.coalesce(F.col("contract_verdict").isin("fail", "warn"), F.lit(False)).alias("contract_flagged"),
+                    *flag("business"), *flag("reporting"),
+                    F.coalesce("contract_rules", empty).alias("contract_rules"),
+                    F.coalesce("business_rules", empty).alias("business_rules"),
+                    F.coalesce("reporting_rules", empty).alias("reporting_rules")))
 
 
 def aggregates(rows: DataFrame) -> dict[str, Any]:
@@ -114,25 +142,28 @@ def aggregates(rows: DataFrame) -> dict[str, Any]:
         F.count("*").alias("n"),
         F.sum(F.col("contract_flagged").cast("int")).alias("contract_flagged"),
         F.sum(F.col("business_flagged").cast("int")).alias("business_flagged"),
-        F.sum(F.col("business_inconclusive").cast("int")).alias("business_inconclusive")).collect()}
-    fired = (rows.select("label", F.explode(F.concat("contract_rules", "business_rules")).alias("rule"))
+        F.sum(F.col("business_inconclusive").cast("int")).alias("business_inconclusive"),
+        F.sum(F.col("reporting_flagged").cast("int")).alias("reporting_flagged"),
+        F.sum(F.col("reporting_inconclusive").cast("int")).alias("reporting_inconclusive")).collect()}
+    fired = (rows.select("label", F.explode(F.concat("contract_rules", "business_rules", "reporting_rules")).alias("rule"))
              .groupBy("label", "rule").count().collect())
     matrix: dict[str, dict[str, int]] = {}
     for r in fired:
         matrix.setdefault(r["label"], {})[r["rule"]] = r["count"]
-    return {"by_label": by_label, "matrix": matrix, "exchanges": rows.count(),
+    payments = rows.where(F.col("operation") == REPORTING_ROUTE).count()
+    return {"by_label": by_label, "matrix": matrix, "exchanges": rows.count() - payments, "payments": payments,
             "runs": sorted(r["run_id"] for r in rows.select("run_id").distinct().collect())}
 
 
 def compute(agg: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
     by_label, matrix = agg["by_label"], agg["matrix"]
     classes = []
-    for cls in CONTRACT_CLASSES + BUSINESS_CLASSES:
+    for cls in ALL_CLASSES:
         layer = LAYER_OF[cls]
         row = by_label.get(cls, {})
         n = row.get("n", 0) or 0
         detected = (row.get(f"{layer}_flagged") or 0)
-        inconclusive = 0 if layer == "contract" else min(row.get("business_inconclusive") or 0, n - detected)
+        inconclusive = 0 if layer == "contract" else min(row.get(f"{layer}_inconclusive") or 0, n - detected)
         strict, s_lo, s_hi = wilson(detected, n)
         cond, c_lo, c_hi = wilson(detected, n - inconclusive)
         classes.append({"defect_class": cls, "layer": layer, "positives": n, "detected": detected,
@@ -146,11 +177,12 @@ def compute(agg: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         true = sum(matrix.get(c, {}).get(rule, 0) for c in targets)
         p, lo, hi = wilson(true, flagged)
         rules.append({"rule": rule, "layer": "contract" if rule.startswith(CONTRACT_PREFIXES)
-                      else "business", "targets": ",".join(targets), "flagged": flagged, "true_positives": true,
+                      else "reporting" if rule.startswith(REPORTING_PREFIX) else "business",
+                      "targets": ",".join(targets), "flagged": flagged, "true_positives": true,
                       "precision": p, "precision_low": lo, "precision_high": hi})
 
     layers = []
-    for layer in ("contract", "business"):
+    for layer in LAYERS:
         flagged = sum((row.get(f"{layer}_flagged") or 0) for row in by_label.values())
         true = sum((row.get(f"{layer}_flagged") or 0) for label, row in by_label.items() if LAYER_OF.get(label) == layer)
         own = [c for c in classes if c["layer"] == layer]
@@ -197,7 +229,7 @@ def _pct(value: float | None, low: float | None = None, high: float | None = Non
 def markdown(name: str, agg: dict[str, Any], metrics: dict[str, list[dict[str, Any]]], problems: Iterable[str]) -> str:
     lines = [f"# Detection report: {name}", "",
              f"Runs: {', '.join(f'`{r}`' for r in agg['runs'])}. Exchanges: {agg['exchanges']}. "
-             "Intervals: 95 % Wilson.", "", "## By layer", "",
+             f"Payments (the unit of the status reports): {agg.get('payments', 0)}. Intervals: 95 % Wilson.", "", "## By layer", "",
              "| Layer | Precision | Recall (strict) | Recall (conditional) | Detected | Inconclusive | Positives |",
              "|---|---|---|---|---|---|---|"]
     for r in metrics["by_layer"]:
@@ -218,14 +250,14 @@ def markdown(name: str, agg: dict[str, Any], metrics: dict[str, list[dict[str, A
             lines.append(f"| `{r['rule']}` | {r['layer']} | {r['flagged']} | {r['true_positives']} "
                          f"| {_pct(r['precision'], r['precision_low'], r['precision_high'])} |")
     rules = sorted({cell["rule"] for cell in metrics["matrix"]})
-    lines += ["", "## Who found what", "", "Exchanges per label (rows) and rule that fired (columns).", "",
+    lines += ["", "## Who found what", "", "Units per label (rows) and rule that fired (columns).", "",
               "| Label | " + " | ".join(f"`{r}`" for r in rules) + " |", "|---|" + "---|" * len(rules)]
     counts = {(c["label"], c["rule"]): c["exchanges"] for c in metrics["matrix"]}
-    for label in [CLEAN] + CONTRACT_CLASSES + BUSINESS_CLASSES:
+    for label in [CLEAN] + ALL_CLASSES:
         if label in agg["by_label"]:
             lines.append(f"| `{label}` | " + " | ".join(str(counts.get((label, r), "")) for r in rules) + " |")
     problems = list(problems)
     lines += ["", "## Gate", ""] + ([f"- {p}" for p in problems] if problems else
-                                    ["All invariants hold: precision 1 in both layers, conditional recall 1 in every "
+                                    ["All invariants hold: precision 1 in every layer, conditional recall 1 in every "
                                      "class, no inconclusive contract check."])
     return "\n".join(lines) + "\n"

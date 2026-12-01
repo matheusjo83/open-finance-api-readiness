@@ -23,7 +23,10 @@ RULES = {"balance.matches-transactions", "pagination.duplicate-item", "paginatio
          "consent.permissions-granted", "accounts.listed", "consent.renewal-approvals",
          "payment.idempotent-repeat", "payment.idempotency-conflict", "payment.matches-consent",
          "payment.consent-authorised", "payment.consent-consumed", "payment.status-order",
-         "payment.cancellation-allowed", "payment.settlement-reflected"}
+         "payment.cancellation-allowed", "payment.settlement-reflected",
+         "reporting.status-report-missing", "reporting.payment-type-mismatch", "reporting.final-status-mismatch",
+         "reporting.reason-missing", "reporting.schd-missing", "reporting.status-report-late",
+         "reporting.status-report-discarded", "reporting.invalid-reason-code"}
 # The payment classes (decision 57), all in the run `payments`: the rule each one must fire.
 PAYMENT_RULE = {
     "idempotency-ignored": "payment.idempotent-repeat",
@@ -293,3 +296,110 @@ def test_a_balance_without_its_reference_is_inconclusive(runs):
     checks = _with_failed(run, before)
     outcome = next(c["outcome"] for c in checks if c["interaction_id"] == target and c["rule"] == "payment.settlement-reflected")
     assert outcome == "inconclusive"
+
+
+# The payment status classes (decision 61), all in the run `payment-status`: the rule of each.
+STATUS_CLASSES = ["status-report-missing", "payment-type-mismatch", "final-status-mismatch", "reason-missing",
+                  "schd-missing", "status-report-late", "status-report-discarded", "invalid-reason-code"]
+
+
+def test_status_defects_are_found(runs):
+    """Every payment of the run is judged; each class's payments found by its rule and by no other,
+    the clean payments by none."""
+    run = runs("payment-status")
+    payments = {i: label for i, label in run.label_of.items() if i.startswith("payment-status:")}
+    assert {label["defect_class"] for label in payments.values()} == {*STATUS_CLASSES, None}
+    flagged = {}
+    for c in findings(run):
+        flagged.setdefault(c["interaction_id"], set()).add(c["rule"])
+    assert set(flagged) <= set(payments), "only the status reports' rules find anything in this run"
+    for i, label in payments.items():
+        expected = {f"reporting.{label['defect_class']}"} if label["defect_class"] else set()
+        assert flagged.get(i, set()) == expected, (label, flagged.get(i))
+    judged = {c["interaction_id"] for c in run.checks if c["rule"].startswith("reporting.")}
+    assert judged == set(payments)
+
+
+@pytest.mark.parametrize("name", ["clean", "payments", "inconsistent-balance"])
+def test_no_status_findings_without_status_defects(runs, name):
+    run = runs(name)
+    status = [c for c in run.checks if c["rule"].startswith("reporting.")]
+    assert status and not [c for c in status if c["outcome"] == "finding"]
+    # Every payment the client reported is judged as missing or not, or as a scheduled one's SCHD.
+    reported = {r["payment_id"] for r in run.tables["payment_status"].where("client_type IS NOT NULL").collect()}
+    whole = {c["interaction_id"] for c in status
+             if c["rule"] in ("reporting.status-report-missing", "reporting.schd-missing")}
+    assert whole == {f"payment-status:{p}" for p in reported}
+
+
+def test_the_properties_are_the_pinned_specs():
+    """PROPERTIES is PaymentStatusRequest of specs/upstream/pcm.yml (read as text: no YAML here)."""
+    from pathlib import Path
+
+    from status_rules import PROPERTIES
+
+    lines = (Path(__file__).resolve().parents[2] / "specs/upstream/pcm.yml").read_text().splitlines()
+    start = lines.index("    PaymentStatusRequest:")
+    names = []
+    for line in lines[start + 3:]:
+        if not line.startswith("        "):
+            break
+        if not line.startswith("         ") and line.rstrip().endswith(":"):
+            names.append(line.strip()[:-1])
+    assert names == PROPERTIES
+
+
+def test_deadlines_discards_and_reasons(spark):
+    """At the edges: the deadline is 08:00 in Brasília of the day after the event's day there; a
+    report is discarded past 7 days before its sending or 5 minutes after it, and then not late."""
+    from status_rules import STATUS_SCHEMA, judged_reports, status_reports
+
+    def report(event, sent, status="ACSC", reason=None, **extra):
+        body = {"eventDateTime": event, "consentId": "c", "clientOrgId": "o", "paymentId": f"p{len(rows)}",
+                "paymentStatus": status, "paymentType": "IMMEDIATE", **extra}
+        if reason is not None:
+            body["statusReasonCode"] = reason
+        rows.append(("r", sent, body))
+
+    rows = []
+    report("2026-11-17T02:30:00Z", "2026-11-17T10:59:59Z")   # 16th 23:30 in Brasília: on time
+    report("2026-11-17T02:30:00Z", "2026-11-17T11:00:01Z")   # late
+    report("2026-11-17T03:30:00Z", "2026-11-17T11:00:01Z")   # 17th 00:30 there: due on the 18th
+    report("2026-11-10T12:00:00Z", "2026-11-17T12:00:00Z")   # 7 days exactly: kept, but late
+    report("2026-11-10T11:59:59Z", "2026-11-17T12:00:00Z")   # older: discarded, so not late
+    report("2026-11-17T12:05:00Z", "2026-11-17T12:00:00Z")   # 5 minutes ahead: kept
+    report("2026-11-17T12:05:01Z", "2026-11-17T12:00:00Z")   # in the future
+    report("2026-11-17T12:00:00Z", "2026-11-17T12:00:00Z", storageId="x")
+    report("2026-11-17T12:00:00Z", "2026-11-17T12:00:00Z", "RJCT", "CANCELADO_PENDENCIA")
+    report("2026-11-17T12:00:00Z", "2026-11-17T12:00:00Z", "RJCT", "")
+    report("2026-11-17T12:00:00Z", "2026-11-17T12:00:00Z", "CANC", "CANCELADO_AGENDAMENTO")
+    report("2026-11-17T12:00:00Z", "2026-11-17T12:00:00Z", "CANC")
+    got = [(r["late"], r["discarded"], r["reason_missing"], r["reason_invalid"]) for r in judged_reports(
+        status_reports(spark.createDataFrame(rows, STATUS_SCHEMA))).orderBy("payment_id").collect()]
+    order = sorted(range(len(rows)), key=lambda i: f"p{i}")  # p10 sorts before p2
+    expected = [(False, None, False, False), (True, None, False, False), (False, None, False, False),
+                (True, None, False, False), (False, "older-than-7-days", False, False), (False, None, False, False),
+                (False, "in-the-future", False, False), (False, "unknown-property", False, False),
+                (False, None, False, True), (False, None, True, False), (False, None, False, False),
+                (False, None, True, False)]
+    assert got == [expected[i] for i in order]
+
+
+def test_a_creation_the_contract_failed_leaves_its_payment_inconclusive(runs):
+    """The paymentId the client reported came from a response the contract layer failed: it may
+    be the broken field, so a payment with no status report cannot be called missing."""
+    from pyspark.sql import functions as F
+
+    from rules import build
+
+    run = runs("payment-status")
+    target = next(i for i, label in run.label_of.items() if label["defect_class"] == "status-report-missing")
+    payment = target.split(":", 1)[1]
+    creation = next(r["report"]["fapiInteractionId"] for r in run.client.collect()
+                    if r["report"]["httpMethod"] == "POST" and any(
+                        x["paymentId"] == payment for x in (r["report"]["additionalInfo"]["paymentList"] or [])))
+    contract = run.contract.withColumn(
+        "verdict", F.when(F.col("interaction_id") == creation, F.lit("fail")).otherwise(F.col("verdict")))
+    checks = build(run.exchanges, contract, run.client, run.status)["business_checks"]
+    outcome = checks.where((F.col("interaction_id") == target) & (F.col("rule") == "reporting.status-report-missing"))
+    assert [r["outcome"] for r in outcome.collect()] == ["inconclusive"]

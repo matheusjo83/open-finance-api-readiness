@@ -1,5 +1,6 @@
 """Business-rules job: reads one validation run (the validator's exchange log and contract
-results in s3a://lakehouse/), builds the bronze, silver and gold tables (rules.py) and writes
+results in s3a://lakehouse/, the client's PCM reports and the holder's payment status reports),
+builds the bronze, silver and gold tables (rules.py) and writes
 them to Iceberg (lake.ofb.*), replacing the run's partition. Prints a summary line.
 
 Usage: job.py --run-id <id> [--source s3a://lakehouse]
@@ -13,15 +14,25 @@ import json
 import sys
 
 from pyspark.sql import functions as F
+from pyspark.errors import AnalysisException
 
 from lakehouse import CATALOG, replace_partitions, session
 from rules import CONTRACT_SCHEMA, EXCHANGE_SCHEMA, build
+from status_rules import CLIENT_SCHEMA, STATUS_SCHEMA
 
 NAMESPACE = f"{CATALOG}.ofb"
 # Write order: bronze, silver, gold.
 TABLES = ["exchanges", "contract_results", "consent_reads", "balances", "listing_pages", "listing_items",
-          "extension_items", "renewals",
+          "extension_items", "renewals", "status_reports", "payment_status",
           "business_checks"]
+
+
+def _read_or_empty(spark, schema, path: str):
+    """A run without payments has no status reports: no folder."""
+    try:
+        return spark.read.schema(schema).json(path)
+    except AnalysisException:
+        return spark.createDataFrame([], schema)
 
 
 def main() -> int:
@@ -35,7 +46,9 @@ def main() -> int:
     run = f"run={args.run_id}"
     exchanges = spark.read.schema(EXCHANGE_SCHEMA).json(f"{args.source}/exchanges/{run}/")
     contract = spark.read.schema(CONTRACT_SCHEMA).json(f"{args.source}/contract/{run}/")
-    tables = build(exchanges, contract)
+    client = spark.read.schema(CLIENT_SCHEMA).json(f"{args.source}/pcm/client/{run}/")
+    status = _read_or_empty(spark, STATUS_SCHEMA, f"{args.source}/pcm/payment-status/{run}/")
+    tables = build(exchanges, contract, client, status)
 
     spark.sql(f"CREATE NAMESPACE IF NOT EXISTS {NAMESPACE}")
     for name in TABLES:
