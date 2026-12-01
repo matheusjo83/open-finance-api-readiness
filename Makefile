@@ -389,8 +389,8 @@ proxy-smoke:
 jobs-test: $(BIN)/uv specs
 	rm -rf jobs/tests/.runs
 	cd services/validator && uv run --locked python -W ignore -m tests.export_runs ../../jobs/tests/.runs
-	@# Two workers, each run built by one of them (jobs/tests/conftest.py): 341 to 203 s locally.
-	cd jobs && uv run --locked pytest -n 2 --dist loadgroup
+	@# One process: every run built by one build() (jobs/tests/conftest.py).
+	cd jobs && uv run --locked pytest
 
 # The pinned specs go in as a named build context (they are outside services/validator).
 validator-image: cluster specs
