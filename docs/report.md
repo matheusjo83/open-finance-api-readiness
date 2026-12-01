@@ -13,14 +13,16 @@ focused campaign in [focused-report.md](focused-report.md).
 
 ## What is measured
 
-The unit is the **exchange**. A label makes an exchange positive for its defect class. The
-proxy injects at most one defect per response. Each class belongs to one layer, and is measured
-against that layer only:
+The unit is the **exchange**, and for the payment status reports the **payment**
+(`payment-status:<paymentId>`, every payment the proxy reported on, clean or not; v3.1.0). A label
+makes a unit positive for its defect class. The proxy injects at most one defect per response and
+one per payment. Each class belongs to one layer, and is measured against that layer only:
 
 | Layer | Flagged | Inconclusive |
 |---|---|---|
 | contract | verdict `fail` or `warn` | never |
-| business | at least one `finding` | no finding, but at least one rule said `inconclusive` |
+| business | at least one `finding` of a rule but the `reporting.` ones | no finding, but at least one rule said `inconclusive` |
+| reporting | at least one `finding` of a `reporting.` rule ([business-rules.md](business-rules.md#payment-status-reports)) | as above |
 
 Per **defect class**:
 
@@ -52,7 +54,7 @@ much a number can be trusted. Campaigns narrow it.
 
 The catalogue guarantees four invariants:
 
-- precision 1 in both layers: nothing is flagged without its layer's defect;
+- precision 1 in every layer: nothing is flagged without its layer's defect;
 - conditional recall 1 in every class;
 - no inconclusive contract check;
 - at least one detection.
@@ -110,7 +112,8 @@ cost in realism; it is left out for now.
 harness. It checks:
 
 - the Wilson bounds;
-- the invariants on the default-rate run;
+- the invariants on the default-rate run, and on the run `payment-status` (the eight reporting
+  classes, each found by its rule, the payments as the unit);
 - precision per rule and the matrix;
 - that the gate catches an injected false positive and an injected miss;
 - a report over two runs;

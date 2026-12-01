@@ -15,6 +15,7 @@ sys.path[:0] = [str(JOBS / "business"), str(JOBS / "report"), str(JOBS / "histor
 from pyspark.sql import SparkSession  # noqa: E402
 
 from rules import CONTRACT_SCHEMA, EXCHANGE_SCHEMA, build  # noqa: E402
+from status_rules import CLIENT_SCHEMA, STATUS_SCHEMA  # noqa: E402
 
 RUNS = Path(os.environ.get("RUNS_DIR", JOBS / "tests" / ".runs"))
 
@@ -63,6 +64,8 @@ class Run:
 
         self.exchanges = of_run(built["inputs"][0])
         self.contract = of_run(built["inputs"][1])
+        self.client = of_run(built["inputs"][2])
+        self.status = of_run(built["inputs"][3])
         self.labels = local(spark, spark.read.json(f"{RUNS}/labels/run={name}/"))
         self.tables = {table: of_run(df) for table, df in built["tables"].items()}
         self.checks = [r.asDict() for r in self.tables["business_checks"].collect()]
@@ -78,9 +81,11 @@ def built(spark):
     # Read from the parent folder, Spark adds the partition column `run` (= run_id).
     exchanges = local(spark, spark.read.schema(EXCHANGE_SCHEMA).json(f"{RUNS}/exchanges/").drop("run"))
     contract = local(spark, spark.read.schema(CONTRACT_SCHEMA).json(f"{RUNS}/contract/").drop("run"))
-    tables = {name: local(spark, df) for name, df in build(exchanges, contract).items()}
+    client = local(spark, spark.read.schema(CLIENT_SCHEMA).json(f"{RUNS}/pcm/client/").drop("run"))
+    status = local(spark, spark.read.schema(STATUS_SCHEMA).json(f"{RUNS}/pcm/payment-status/").drop("run"))
+    tables = {name: local(spark, df) for name, df in build(exchanges, contract, client, status).items()}
     spark.catalog.clearCache()  # what build() cached for its rules
-    return {"inputs": (exchanges, contract), "tables": tables}
+    return {"inputs": (exchanges, contract, client, status), "tables": tables}
 
 
 @pytest.fixture(scope="session")

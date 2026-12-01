@@ -5,6 +5,7 @@ once, on POST /_proxy/flush."""
 
 from __future__ import annotations
 
+import json
 import random
 from datetime import datetime, timedelta, timezone
 
@@ -66,7 +67,8 @@ def test_each_class_applies_where_its_check_can_fail():
     assert applies["reason-missing"] == applies["invalid-reason-code"] == ["PAY-2", "PAY-3"]
     assert applies["schd-missing"] == ["PAY-4"]  # PAY-3 was cancelled
     assert applies["final-status-mismatch"] == ["PAY-1", "PAY-2", "PAY-3"]
-    assert applies["status-report-missing"] == sorted(payments)
+    # PAY-4, scheduled and left SCHD, has no other report: leaving it out is schd-missing's.
+    assert applies["status-report-missing"] == ["PAY-1", "PAY-2", "PAY-3"]
 
 
 def broken(defect_id: str, payment_id: str, seed: int = 1):
@@ -132,7 +134,7 @@ def fake_transmitter(events: list[dict]):
 def test_the_flush_reports_and_labels_each_payment_once():
     events = list(EVENTS[:3])
     store = MemoryStore()
-    rates = parse_rates('{"status-report-missing": 1.0}')
+    rates = parse_rates(json.dumps({**{d.id: 0.0 for d in STATUS_CATALOGUE}, "status-report-missing": 1.0}))
     app = create_app(httpx2.ASGITransport(app=fake_transmitter(events)), seed=42, rates=rates,
                      sink=LabelSink(store, run_id="r"), flush_seconds=3600, clock=lambda: NOW)
     with TestClient(app) as client:
@@ -142,15 +144,21 @@ def test_the_flush_reports_and_labels_each_payment_once():
     labels = [r for r in store.records("labels/") if r["route"] == "payment-status"]
     assert [r["interaction_id"] for r in labels] == ["payment-status:PAY-1", "payment-status:PAY-2",
                                                      "payment-status:PAY-3", "payment-status:PAY-4"]
-    assert {r["defect_class"] for r in labels} == {"status-report-missing"}
-    assert all(r["defect_layer"] == "reporting" and r["origin"] == ORG for r in labels)
-    # Every payment's reports are missing; PAY-3, reported at the first flush, is not reported again.
-    assert store.records("pcm/payment-status/") == [] and flushed["status_reports_written"] == 0
+    assert [r["defect_class"] for r in labels] == ["status-report-missing"] * 2 + [None, None]
+    assert all(r["defect_layer"] == "reporting" and r["origin"] == ORG for r in labels[:2])
+    # The reports of PAY-1 and 2 are missing. PAY-3 (only its SCHD at the first flush) and PAY-4,
+    # scheduled and left SCHD, are schd-missing's only. PAY-3, reported at the first flush, is not
+    # reported again.
+    lines = store.records("pcm/payment-status/")
+    assert [(l["report"]["paymentId"], l["report"]["paymentStatus"]) for l in lines] == [("PAY-3", "SCHD"),
+                                                                                         ("PAY-4", "SCHD")]
+    assert flushed["status_reports_written"] == 2
 
 
 def test_a_clean_flush_writes_every_report():
     store = MemoryStore()
-    app = create_app(httpx2.ASGITransport(app=fake_transmitter(EVENTS)), seed=42, rates=parse_rates(None),
+    rates = parse_rates(json.dumps({d.id: 0.0 for d in STATUS_CATALOGUE}))
+    app = create_app(httpx2.ASGITransport(app=fake_transmitter(EVENTS)), seed=42, rates=rates,
                      sink=LabelSink(store, run_id="r"), flush_seconds=3600, clock=lambda: NOW)
     with TestClient(app) as client:
         client.post("/_proxy/flush")

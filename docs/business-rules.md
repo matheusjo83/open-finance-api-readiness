@@ -8,11 +8,13 @@ comparison with the ground truth is the [detection report](report.md)'s.
 
 ## Input and gating
 
-The job reads two inputs written by the [contract validator](validator.md), both under
-`s3a://lakehouse/`:
+The job reads four inputs, all under `s3a://lakehouse/`:
 
-- the exchange log, `exchanges/run=<run_id>/`;
-- the contract results, `contract/run=<run_id>/`.
+- the exchange log, `exchanges/run=<run_id>/`, and the contract results, `contract/run=<run_id>/`,
+  written by the [contract validator](validator.md);
+- the client's PCM reports, `pcm/client/run=<run_id>/` (the validator's), and the holder's payment
+  status reports, `pcm/payment-status/run=<run_id>/` (the proxy's), for the
+  [payment status rules](#payment-status-reports).
 
 Spark reads them through the S3A connector (decision 22).
 
@@ -114,6 +116,34 @@ the last one has no next link. The walk orders the calls with `seq` and reads ev
 before using it. It also probes the next page after a full page with no next link
 ([validator.md](validator.md#the-walk)).
 
+### Payment status reports
+
+The payment status rules (`status_rules.py`, decision 61) judge the holder's reports to the PCM's
+Payment Status API ([telemetry.md](telemetry.md#payment-status-reports)) against what the
+receiver saw of the same payments. The unit is the payment, `payment-status:<paymentId>`, as the
+proxy labels it. The receiver's side is the client's PCM reports of the payments it created (the
+`paymentList` and `paymentType` of `POST /pix/payments` answered 201) and the first final status
+the walk was served (exchanges the contract layer did not fail); the holder's side is each report
+with the moment it was sent (`sent_at`). The silver table `payment_status` holds both, one row
+per payment.
+
+| Rule | Evaluated on | Finding when | Inconclusive when |
+|---|---|---|---|
+| `reporting.status-report-missing` | each payment the client reported, but a scheduled one neither rejected nor cancelled | no status report of it | its creation was failed by the contract layer (the `paymentId` may be the broken field) |
+| `reporting.payment-type-mismatch` | each reported payment the client knows | a report's `paymentType` is not the one the client reported | as above |
+| `reporting.final-status-mismatch` | each payment with a final status reported | it is not the first final status the walk was served | the walk read no final status |
+| `reporting.reason-missing` | each payment with an `RJCT` or `CANC` reported | its `statusReasonCode` absent or empty | — |
+| `reporting.schd-missing` | each scheduled payment the client reported, neither rejected nor cancelled (by its reports and by what the walk was served) | no `SCHD` report (for one left `SCHD`, no report at all: this rule, the more specific, takes it) | its creation failed the contract layer |
+| `reporting.status-report-late` | each reported payment | a report not discarded sent after 08:00 in Brasília of the day after its event's day there | — |
+| `reporting.status-report-discarded` | each reported payment | a report the PCM discards: `eventDateTime` more than 7 days before its sending or more than 5 minutes after it, or a property outside the pinned PaymentStatusRequest | — |
+| `reporting.invalid-reason-code` | each payment with an `RJCT` or `CANC` reported | a reason outside its status's codes (portal page 2084667477: 33 for `RJCT`, 3 for `CANC`) | — |
+
+The rules judge every report sent, the discarded ones too, so each class makes one rule fire; the
+one exception is lateness, which only a report the PCM keeps can have. The portal's list of
+rejection codes is longer than the Pix API's (`EnumRejectionReasonType`, 19 in 5.0.0); the PCM's
+is the one judged. The properties of PaymentStatusRequest are copied in the job, and a test
+compares them with the pinned `pcm.yml`.
+
 ### What the default rates show
 
 With the default catalogue (about 25 % of the responses broken), some checks are inconclusive:
@@ -145,7 +175,9 @@ first, null in its older partitions.
 | silver | `listing_items` | item of a page: `item_id`, `credit_debit_type`, `payment_type`, `amount`, `transaction_date_time`, `tx_type`, `partie` (a transaction's counterpart), `branch_code`, `account_number` (an account's) |
 | silver | `extension_items` | renewal in a history page that passed the contract layer: `consent_id`, `item_index`, `expiration_ts`, `previous_ts`, `request_ts` |
 | silver | `renewals` | renewal answered 201: `consent_id`, `requested_ts` (from the walk's request body), `usable` (its response passed the contract layer) |
-| gold | `business_checks` | rule evaluated on an exchange: `rule`, `outcome` (`pass`, `finding`, `inconclusive`), `pointer`, `detail` |
+| bronze | `status_reports` | payment status report as sent: `sent_at`, `payment_id`, `payment_status`, `payment_type`, `status_reason_code`, `event_date_time`, `properties` |
+| silver | `payment_status` | payment, either side: `client_type`, `creation_judged`, `reports`, `reported_types`, `reported_finals`, `observed_final`, `has_schd`, and the reports found late, discarded or with a missing or invalid reason |
+| gold | `business_checks` | rule evaluated on an exchange, or on a payment for the `reporting.` rules: `rule`, `outcome` (`pass`, `finding`, `inconclusive`), `pointer`, `detail` |
 
 Every table carries `run_id`, `walk_id`, `interaction_id` (the join key with the labels and the
 contract results) and, where it applies, `seq` and `operation`. A finding's `pointer` is a JSON
@@ -158,15 +190,17 @@ make jobs-test        # local Spark over runs exported in process (no cluster)
 make business-rules   # the job over the proxy's current run (or RUN_ID=...), as a SparkApplication
 ```
 
-`make jobs-test` first exports fourteen runs with the validator's test harness
+`make jobs-test` first exports fifteen runs with the validator's test harness
 (`services/validator/tests/export_runs.py`):
 
 - `clean`;
 - `default`;
 - one per business class at rate 1;
-- `payments`, the payment classes.
+- `payments`, the payment classes;
+- `payment-status`, the eight payment status classes at 1/8 each over a walk of 12 customers
+  (16 payments), with a seed that draws all eight (167).
 
 It writes them to `jobs/tests/.runs/` with the object store's layout. The tests then run the
 job's transformations with a local Spark on Python 3.10, the Spark image's Python. They need
-Java 17. The fourteen runs go through one `build()` per session and each test takes its run's
+Java 17. The fifteen runs go through one `build()` per session and each test takes its run's
 rows (decision 60): Spark's cost here is planning, not rows.

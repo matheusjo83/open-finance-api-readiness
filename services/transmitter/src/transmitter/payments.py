@@ -322,7 +322,8 @@ class PaymentStore:
 
     def status_events(self, now: datetime) -> list[dict]:
         """The payments' changes to the states the PCM's Payment Status API reports (SCHD, ACSC,
-        RJCT, CANC; portal page 1215954945), each payment settled up to now, in time order."""
+        RJCT, CANC; portal page 1215954945), each payment settled up to now, in time order (at the
+        same instant, in the order the payments were created: their ids are random)."""
         events = []
         with self.lock:
             for payment in self.payments.values():
@@ -339,7 +340,7 @@ class PaymentStore:
                     if status == "CANC" and payment.cancellation is not None:
                         event["statusReasonCode"] = payment.cancellation["reason"]
                     events.append(event)
-        return sorted(events, key=lambda e: (e["eventDateTime"], e["paymentId"]))
+        return sorted(events, key=lambda e: e["eventDateTime"])
 
     def payment(self, payment_id: str, now: datetime) -> Payment | None:
         with self.lock:

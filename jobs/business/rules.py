@@ -1,12 +1,14 @@
 """Business rules over one validation run (docs/business-rules.md).
 
-Input: the validator's exchange log and contract results (JSONL). Output, as DataFrames:
+Input: the validator's exchange log and contract results (JSONL), and for the payment status
+rules (status_rules.py, decision 61) the client's PCM reports and the holder's payment status
+reports. Output, as DataFrames:
 
-- bronze: exchanges, contract_results (as read, typed);
+- bronze: exchanges, contract_results (as read, typed), status_reports;
 - silver: consent_reads, balances, listing_pages, listing_items, extension_items (parsed from
   the responses that passed the contract layer: verdict pass or warn), and renewals (the
   consent renewals that got a 201, with the date the walk asked for and whether the response
-  passed the contract layer);
+  passed the contract layer), payment_status (one row per payment, both sides);
 - gold: business_checks, one row per rule evaluated on an exchange, with outcome pass, finding
   or inconclusive.
 
@@ -524,8 +526,10 @@ def consent_rule_checks(tables: dict[str, DataFrame], ok: DataFrame, summary: Da
     return group_checks.unionByName(grant_checks).unionByName(listed_checks).unionByName(approvals_checks)
 
 
-def build(exchanges: DataFrame, contract: DataFrame) -> dict[str, DataFrame]:
-    """Every table of the run, by name."""
+def build(exchanges: DataFrame, contract: DataFrame, client: DataFrame | None = None,
+          status: DataFrame | None = None) -> dict[str, DataFrame]:
+    """Every table of the run, by name. With the client's PCM reports and the holder's payment
+    status reports (pcm/client, pcm/payment-status), the payment status rules too."""
     # Every rule reads the same small tables of one run: cached, so each rule's plan starts from
     # them instead of parsing the JSON again (the payment rules tripled the time without it).
     tables = {name: df.cache() for name, df in bronze(exchanges, contract).items()}
@@ -549,7 +553,13 @@ def build(exchanges: DataFrame, contract: DataFrame) -> dict[str, DataFrame]:
 
     data_checks = gold(inputs)
     balance_checks = data_checks.where(F.col("rule") == "balance.matches-transactions")
-    tables["business_checks"] = (data_checks.unionByName(consent_rule_checks(inputs, ok, summary))
-                                 .unionByName(payment_rule_checks(inputs, summary, balance_checks))
-                                 .select(*CHECK_COLUMNS))
+    checks = (data_checks.unionByName(consent_rule_checks(inputs, ok, summary))
+              .unionByName(payment_rule_checks(inputs, summary, balance_checks)))
+    if client is not None and status is not None:
+        from status_rules import payment_status, status_reports, status_rule_checks
+
+        tables["status_reports"] = status_reports(status)
+        tables["payment_status"] = payment_status(client, status, tables["exchanges"], tables["contract_results"]).cache()
+        checks = checks.unionByName(status_rule_checks(tables["payment_status"]))
+    tables["business_checks"] = checks.select(*CHECK_COLUMNS)
     return tables

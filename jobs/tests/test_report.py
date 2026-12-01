@@ -5,7 +5,7 @@ from functools import reduce
 
 import pytest
 
-from metrics import BUSINESS_CLASSES, CONTRACT_CLASSES, aggregates, compute, gate, markdown, per_exchange, wilson
+from metrics import ALL_CLASSES, REPORTING_CLASSES, aggregates, compute, gate, markdown, per_exchange, wilson
 
 
 _reports = {}
@@ -47,7 +47,7 @@ def test_default_run_holds_the_invariants(runs):
     assert layers["contract"]["precision"] == 1 and layers["contract"]["recall_strict"] == 1
     assert layers["business"]["precision"] == 1 and layers["business"]["recall_conditional"] == 1
     classes = by(metrics["by_class"], "defect_class")
-    assert sum(classes[c]["positives"] for c in CONTRACT_CLASSES + BUSINESS_CLASSES) == sum(
+    assert sum(classes[c]["positives"] for c in ALL_CLASSES) == sum(
         v["n"] for k, v in agg["by_label"].items() if k != "clean")
     for c in classes.values():
         assert c["detected"] + c["inconclusive"] + c["missed"] == c["positives"]
@@ -61,6 +61,19 @@ def test_payments_run_holds_the_invariants(runs):
     rules = by(metrics["by_rule"], "rule")
     fired = [r for r in rules.values() if r["rule"].startswith("payment.") and r["flagged"]]
     assert len(fired) == 8 and all(r["precision"] == 1 for r in fired)
+
+
+def test_payment_status_run_holds_the_invariants(runs):
+    """The status reports' classes, each found by its rule, the payments as the unit."""
+    agg, metrics = report(runs, "payment-status")
+    assert gate(metrics) == []
+    assert agg["payments"] == runs("payment-status").tables["payment_status"].count()
+    layer = by(metrics["by_layer"], "layer")["reporting"]
+    assert layer["precision"] == 1 and layer["recall_strict"] == 1
+    classes = by(metrics["by_class"], "defect_class")
+    assert all(classes[c]["positives"] > 0 and classes[c]["detected"] == classes[c]["positives"] for c in REPORTING_CLASSES)
+    rules = by(metrics["by_rule"], "rule")
+    assert all(rules[f"reporting.{c}"]["precision"] == 1 for c in REPORTING_CLASSES)
 
 
 def test_rule_precision_and_matrix(runs):
