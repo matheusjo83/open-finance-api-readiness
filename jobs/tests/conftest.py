@@ -28,6 +28,9 @@ def spark():
                # The default 1g heap ran out on a CI runner (decision 38); with 2g the session's
                # garbage collection made one build take 68 s instead of 15 (v3.1.0).
                .config("spark.driver.memory", "3g")
+               # The data is small and the plans are large: adaptive execution only adds planning
+               # (18 % of a business test on a four-core runner, v3.1.0).
+               .config("spark.sql.adaptive.enabled", "false")
                .config("spark.sql.session.timeZone", "UTC").getOrCreate())
     session.sparkContext.setLogLevel("ERROR")
     yield session
@@ -52,27 +55,41 @@ def _clear_cache(request):
 
 
 class Run:
-    def __init__(self, spark, name: str) -> None:
-        source = f"{RUNS}/{{}}/run={name}/"
-        self.exchanges = local(spark, spark.read.schema(EXCHANGE_SCHEMA).json(source.format("exchanges")))
-        self.contract = local(spark, spark.read.schema(CONTRACT_SCHEMA).json(source.format("contract")))
-        self.labels = local(spark, spark.read.json(source.format("labels")))
-        # Materialised as local data, not cached: the tests run many actions over the same small
-        # tables, and every cached DataFrame of the session is compared with every plan the
-        # session makes, so a cache per table of fifteen runs made the planning crawl (decision 57).
-        self.tables = {name: local(spark, df) for name, df in build(self.exchanges, self.contract).items()}
-        spark.catalog.clearCache()  # what build() cached for its rules
+    """One exported run: its inputs, its tables and checks, and its labels."""
+
+    def __init__(self, spark, name: str, built: dict) -> None:
+        def of_run(df):
+            return local(spark, df.where(df["run_id"] == name))
+
+        self.exchanges = of_run(built["inputs"][0])
+        self.contract = of_run(built["inputs"][1])
+        self.labels = local(spark, spark.read.json(f"{RUNS}/labels/run={name}/"))
+        self.tables = {table: of_run(df) for table, df in built["tables"].items()}
         self.checks = [r.asDict() for r in self.tables["business_checks"].collect()]
         self.label_of = {r["interaction_id"]: r.asDict() for r in self.labels.collect()}
 
 
 @pytest.fixture(scope="session")
-def runs(spark):
+def built(spark):
+    """Every exported run through one build(), as local data. Spark's cost here is planning, not
+    rows: one build of the fourteen runs took 26 s, one per run 9 to 12 s each (v3.1.0). The
+    rules key everything on the walk or the interaction (uuid4), so a run's rows are the same
+    as when built alone (checked table by table when this was written)."""
+    # Read from the parent folder, Spark adds the partition column `run` (= run_id).
+    exchanges = local(spark, spark.read.schema(EXCHANGE_SCHEMA).json(f"{RUNS}/exchanges/").drop("run"))
+    contract = local(spark, spark.read.schema(CONTRACT_SCHEMA).json(f"{RUNS}/contract/").drop("run"))
+    tables = {name: local(spark, df) for name, df in build(exchanges, contract).items()}
+    spark.catalog.clearCache()  # what build() cached for its rules
+    return {"inputs": (exchanges, contract), "tables": tables}
+
+
+@pytest.fixture(scope="session")
+def runs(spark, built):
     cache: dict[str, Run] = {}
 
     def get(name: str) -> Run:
         if name not in cache:
-            cache[name] = Run(spark, name)
+            cache[name] = Run(spark, name, built)
         return cache[name]
 
     return get
@@ -95,15 +112,3 @@ def history(spark, tmp_path_factory):
                         "--requirements", str(JOBS.parent / "specs/operational/requirements.json"),
                         "--partitions", "4"], spark=spark) == 0
     return f"file://{source}", "history-s1-90d-20x1"
-
-
-
-
-def pytest_collection_modifyitems(items):
-    """The tests run in two workers (make jobs-test: pytest-xdist, --dist loadgroup), each with a
-    session of its own. A test that builds an exported run carries the run's group
-    (`xdist_group`), so each run is built by one worker only; the others are grouped by module,
-    so a session fixture (the generated history) is made once."""
-    for item in items:
-        if item.get_closest_marker("xdist_group") is None:
-            item.add_marker(pytest.mark.xdist_group(item.module.__name__))

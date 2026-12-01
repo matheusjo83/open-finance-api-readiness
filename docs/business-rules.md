@@ -158,13 +158,15 @@ make jobs-test        # local Spark over runs exported in process (no cluster)
 make business-rules   # the job over the proxy's current run (or RUN_ID=...), as a SparkApplication
 ```
 
-`make jobs-test` first exports eight runs with the validator's test harness
+`make jobs-test` first exports fourteen runs with the validator's test harness
 (`services/validator/tests/export_runs.py`):
 
 - `clean`;
 - `default`;
-- one per business class at rate 1.
+- one per business class at rate 1;
+- `payments`, the payment classes.
 
 It writes them to `jobs/tests/.runs/` with the object store's layout. The tests then run the
 job's transformations with a local Spark on Python 3.10, the Spark image's Python. They need
-Java 17.
+Java 17. The fourteen runs go through one `build()` per session and each test takes its run's
+rows (decision 60): Spark's cost here is planning, not rows.
