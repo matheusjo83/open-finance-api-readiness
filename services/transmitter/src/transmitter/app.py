@@ -14,7 +14,7 @@ come through the gateway:
 - POST /mock/consents/{consentId}/authorise stands for the customer's approval at the
   transmitter, of a data consent or a payment consent (the authorisation server calls it too,
   with the customer's CPF); GET /mock/seed lists the seeded customers and companies, their
-  consents and accounts.
+  consents and accounts; GET /mock/payment-status-events, the payments' reported states.
 
 A consent request asks for whole permission groups (permissions.py): the 422s of the groups and
 of business customers, and the groups of products not offered removed from what is granted. A
@@ -670,6 +670,12 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
         if published is None:
             return JSONResponse({"error": "unknown organisation"}, status_code=404)
         return published
+
+    @app.get("/mock/payment-status-events")
+    def payment_status_events():
+        """The stand-in of the holder's own record of its payments' states (SCHD, ACSC, RJCT,
+        CANC), from which the defect proxy writes the PCM's payment status reports."""
+        return {"organisationId": signer.organisation_id, "events": payment_store.status_events(clock())}
 
     @app.get("/mock/seed")
     def seed_listing():

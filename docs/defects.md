@@ -104,6 +104,28 @@ payment, the last payment and payment consent served, the idempotency keys answe
 `jti` served, the accounts listed and the hidden settlements. It asks the transmitter for
 nothing: an extra call would count against the Accounts limits (decision 45).
 
+## Reporting classes
+
+Eight classes of the payment status reports the transmitter owes as the holder
+([telemetry.md](telemetry.md#payment-status-reports); v3.1.0), drawn by the proxy when it writes
+them (`status_reports.py`), one draw per payment, keyed on the seed and the payment's order in the
+run. The unit is the payment: its label has `route` `payment-status`, `interaction_id`
+`payment-status:<paymentId>` and `defect_layer` `reporting`. Default rate 0 (stage 1).
+
+| Class | Applies to | What it does | Portal |
+|---|---|---|---|
+| `status-report-missing` | every payment | sends none of its reports | 2084667493: paymentId not found |
+| `payment-type-mismatch` | every payment | another `paymentType` in its reports | 2084667493: paymentType different |
+| `final-status-mismatch` | a payment with a final state | `ACSC` becomes `RJCT` (with a valid reason), `RJCT` or `CANC` becomes `ACSC` (without one) | 2084667493: last state inconsistent |
+| `reason-missing` | an `RJCT` or a `CANC` | its `statusReasonCode` absent or empty | 2084667493: no reason |
+| `schd-missing` | a scheduled payment neither rejected nor cancelled | its `SCHD` not sent | 2084667493: no SCHD |
+| `status-report-late` | every payment | one report sent 1 to 240 minutes after 08:00 in Brasília of the day after its event | 1215954945: deadline |
+| `status-report-discarded` | every payment | one report with an `eventDateTime` 8 days before the sending or 10 minutes after it, or a property outside the contract (`_storageId`) | 2253488217: discard |
+| `invalid-reason-code` | an `RJCT` or a `CANC` | its reason a code of the other status, or of none | 2084667477: reason invalid |
+
+Each keeps the other checks true, so one class makes one check fail. The classes add up to at
+most 1 (`DEFECT_RATES`, checked apart from the response classes).
+
 ## Limit classes
 
 The operational layer's live defects, off in the walk's proxy and on in a proxy of their own,
@@ -151,7 +173,8 @@ path would draw differently each time, while the walk calls the routes in the sa
 
 ## Labels
 
-Each Open Finance exchange (`/open-banking/*`) becomes one JSON line in
+Each Open Finance exchange (`/open-banking/*`), and each payment of the payment status
+reports ([reporting classes](#reporting-classes)), becomes one JSON line in
 `s3://lakehouse/labels/run=<run_id>/part-NNNNN-<pod>.jsonl`. The `/mock/*` calls pass through
 unlabelled. The proxy writes a part every 5 seconds (`LABELS_FLUSH_SECONDS`), every 500 records,
 on `POST /_proxy/flush` and at shutdown. A failed write keeps the records for the next one.

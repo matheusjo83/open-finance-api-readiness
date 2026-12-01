@@ -289,7 +289,7 @@ def register(app: FastAPI, ctx: Context) -> None:
                     return refused(request, earlier.refusal)
                 payment = store.payment(earlier.resource, now)
             else:
-                payment = store.initiate(consent, data, now)
+                payment = store.initiate(consent, data, now, ctx.origin(request))
         except Refusal as refusal:
             if refusal.code not in ("ERRO_IDEMPOTENCIA", "CONSENTIMENTO_PENDENTE_AUTORIZACAO"):
                 store.remember("POST /pix/payments", client, key, data, 422, now, refusal=refusal)

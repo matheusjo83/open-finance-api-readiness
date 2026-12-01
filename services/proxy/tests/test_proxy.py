@@ -228,7 +228,12 @@ def test_rates_are_respected():
 
 
 def test_parse_rates():
-    assert parse_rates(None) == {d.id: d.default_rate for d in CATALOGUE} | {d.id: 0.0 for d in LIMIT_CATALOGUE}
+    from defect_proxy.status_reports import STATUS_CATALOGUE
+    assert parse_rates(None) == ({d.id: d.default_rate for d in CATALOGUE} | {d.id: 0.0 for d in LIMIT_CATALOGUE}
+                                 | {d.id: 0.0 for d in STATUS_CATALOGUE})
+    # The payment status classes are a draw of their own too (one per payment).
+    with pytest.raises(ValueError):
+        parse_rates('{"status-report-missing": 0.6, "status-report-late": 0.5}')
     assert parse_rates('{"invalid-format": 0.08}')["invalid-format"] == 0.08
     # The limit classes are a draw of their own: they add up to 1 apart from the others.
     assert parse_rates('{"early-traffic-limit": 0.5, "early-operational-limit": 0.5}')["early-traffic-limit"] == 0.5

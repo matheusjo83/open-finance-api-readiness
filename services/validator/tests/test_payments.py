@@ -56,7 +56,7 @@ def validate_module(specs, signing):
         summary = run(client, specs, store, walker=make_walker(client, signing))
         client.post("/_proxy/flush")
         return Run(summary, store.records("contract/"), store.records("exchanges/"), labels.records(),
-                   store.records("pcm/client/"), labels.records("pcm/server/"))
+                   store.records("pcm/client/"), labels.records("pcm/server/"), labels.records("pcm/payment-status/"))
 
     yield make
     for client in clients:
@@ -90,8 +90,9 @@ def test_every_scenario_gets_its_answer(clean):
     assert all(a == (201, "AWAITING_AUTHORISATION") for a in created if a[0] != 422)
     paid = answers(clean, "paymentsPostPixPayments")
     # Five settled (one per customer), the first's repeat (the same payment) and its other body,
-    # the divergent, beyond the balance, the scheduled, the company's pending then approved.
-    assert [s for s, _ in paid] == [201, 201, 422, 201, 201, 201, 201, 422, 201, 201, 422, 201]
+    # the divergent, beyond the balance, the scheduled, the company's pending then approved, and
+    # last the scheduled one left SCHD.
+    assert [s for s, _ in paid] == [201, 201, 422, 201, 201, 201, 201, 422, 201, 201, 422, 201, 201]
     assert {code for s, code in paid if s == 422} == {"ERRO_IDEMPOTENCIA", "PAGAMENTO_DIVERGENTE_CONSENTIMENTO",
                                                        "CONSENTIMENTO_PENDENTE_AUTORIZACAO"}
     finals = [code for _, code in answers(clean, "paymentsGetPixPaymentsPaymentId")]
@@ -216,3 +217,31 @@ def test_a_jti_seen_twice_is_a_finding(specs, parties):
     spec = spec_for(specs, f"{PAYMENTS}/consents/x")
     assert {f.rule for f in check(spec, response(token), messages)[1]} == set()
     assert {f.rule for f in check(spec, response(token), messages)[1]} == {"signature.claims"}
+
+
+def test_the_holder_reports_each_payments_states(clean):
+    """The proxy writes the payment status reports from the transmitter's record at the walk's
+    flush (v3.1.0): one label per payment, every change reported when no class is drawn."""
+    assert len(clean.status_labels) == 9 and all(l["defect_class"] is None for l in clean.status_labels)
+    reported = [(r["report"]["paymentType"], r["report"]["paymentStatus"]) for r in clean.status_reports]
+    assert sorted(reported) == sorted([("IMMEDIATE", "ACSC")] * 6 + [("IMMEDIATE", "RJCT")]
+                                      + [("SCHEDULED", "SCHD"), ("SCHEDULED", "CANC"), ("SCHEDULED", "SCHD")])
+    paid = {e["paymentId"] for r in clean.client_reports for e in (r["report"]["additionalInfo"].get("paymentList") or [])}
+    assert {r["report"]["paymentId"] for r in clean.status_reports} == paid
+    assert {r["report"]["clientOrgId"] for r in clean.status_reports} == {r["report"]["clientOrgId"] for r in clean.client_reports}
+
+
+def test_the_payments_the_proxy_made_up_are_reported_too(validate_module):
+    """With the payment classes on, the proxy answers some payments the transmitter never had
+    (idempotency-ignored, payment-diverges-accepted, ...): it reports them as a holder that
+    accepted them would, so every payment of the client's reports has its status reports, and a
+    business defect is not a reporting one too."""
+    classes = ["idempotency-ignored", "idempotency-conflict-accepted", "payment-diverges-accepted", "pending-approval-paid"]
+    run = validate_module({**zero_rates(), **{c: 1.0 for c in classes}})
+    paid = {e["paymentId"] for r in run.client_reports for e in (r["report"]["additionalInfo"].get("paymentList") or [])}
+    reported = {r["report"]["paymentId"] for r in run.status_reports}
+    labelled = {l["interaction_id"].split(":", 1)[1] for l in run.status_labels}
+    made_up = {l["defect_detail"].split(" -> ")[1].split(" ")[0] for l in run.labels
+               if l["defect_class"] == "idempotency-ignored" and l["defect_detail"]}
+    assert made_up and made_up <= paid
+    assert paid == reported == labelled

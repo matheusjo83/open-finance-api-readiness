@@ -428,3 +428,39 @@ def test_a_scheduled_end_to_end_id_has_the_scheduled_date(api, app, person, toda
 
 def response_code(api) -> str:
     return message(api)["errors"][0]["code"]
+
+
+def test_the_reported_states_are_listed_for_the_pcm(api, app, person, today, clock):
+    """GET /mock/payment-status-events: SCHD and the final states (ACSC, RJCT, CANC) of each
+    payment, with its type, reason, organisation and time in UTC (portal page 1215954945)."""
+    from transmitter.app import DEFAULT_RECEIVER
+    settled = authorised(api, app, consent_data(person, day=today), person)
+    assert pay(api, settled, payment_data(today)).status_code == 201
+    paid = message(api)["data"][0]["paymentId"]
+    account = next(a for a in app.state.dataset.accounts_of(person) if a.type == "CONTA_DEPOSITO_A_VISTA")
+    amount = f"{account.available_amount + 1:.2f}"
+    beyond = authorised(api, app, consent_data(person, amount=amount, day=today), person)
+    assert pay(api, beyond, payment_data(today, amount=amount, endToEndId=e2e(today, "beyondbal01"))).status_code == 201
+    rejected = message(api)["data"][0]["paymentId"]
+    day = today + timedelta(days=3)
+    scheduled = authorised(api, app, consent_data(person, schedule=day), person)
+    assert pay(api, scheduled, payment_data(day)).status_code == 201
+    cancelled = message(api)["data"][0]["paymentId"]
+    clock.advance(seconds=10)
+    cancel = {"data": {"status": "CANC", "cancellation": {"cancelledBy": {"document": {"identification": person, "rel": "CPF"}}}}}
+    assert api.patch(f"{PAYMENTS}/pix/payments/{cancelled}", signed=cancel, headers=key()).status_code == 200
+
+    listed = api.client.get("/mock/payment-status-events").json()
+    assert listed["organisationId"] == app.state.signer.organisation_id
+    events = {(e["paymentId"], e["paymentStatus"]): e for e in listed["events"]}
+    assert set(events) == {(paid, "ACSC"), (rejected, "RJCT"), (cancelled, "SCHD"), (cancelled, "CANC")}
+    assert events[(rejected, "RJCT")]["statusReasonCode"] == "SALDO_INSUFICIENTE"
+    assert events[(cancelled, "CANC")]["statusReasonCode"] == "CANCELADO_AGENDAMENTO"
+    assert "statusReasonCode" not in events[(paid, "ACSC")] and "statusReasonCode" not in events[(cancelled, "SCHD")]
+    assert {e["paymentType"] for k, e in events.items() if k[0] == cancelled} == {"SCHEDULED"}
+    assert events[(paid, "ACSC")]["paymentType"] == "IMMEDIATE"
+    assert {e["clientOrgId"] for e in events.values()} == {DEFAULT_RECEIVER}
+    assert events[(paid, "ACSC")]["consentId"] == settled
+    assert all(e["eventDateTime"].endswith("Z") for e in events.values())
+    times = [e["eventDateTime"] for e in listed["events"]]
+    assert times == sorted(times)

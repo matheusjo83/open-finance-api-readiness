@@ -174,6 +174,9 @@ class PaymentsWalk:
         company = next((c for c in seed.get("companies") or [] if c["approvers"] > 1), None)
         if company is not None:
             yield from self.multiple_approvals(company, today)
+        # Last, so the draws of the payment routes before it stay as they were (the proxy keys
+        # them on each route's occurrence): a scheduled Pix left SCHD.
+        yield from self.scheduled(first["cpf"], today, cancel=False, days=4)
 
     def consent_refusals(self, cpf: str, today: date) -> Iterator[Exchange]:
         for _, change in CONSENT_REFUSALS:
@@ -241,8 +244,11 @@ class PaymentsWalk:
             for ex, _ in self.until_final(payment):
                 yield ex
 
-    def scheduled(self, cpf: str, today: date) -> Iterator[Exchange]:
-        day = today + timedelta(days=3)
+    def scheduled(self, cpf: str, today: date, cancel: bool = True, days: int = 3) -> Iterator[Exchange]:
+        """A single scheduled Pix, read until SCHD; cancelled (the payment, then its consent's
+        payments) unless `cancel` is False, when it is left scheduled (for the PCM's payment
+        status reports, which owe a SCHD for a scheduled payment not cancelled)."""
+        day = today + timedelta(days=days)
         consent = None
         for ex, consent in self.approved_payment_consent(consent_body(cpf, SETTLED_AMOUNT, scheduled=day), cpf):
             yield ex
@@ -254,6 +260,8 @@ class PaymentsWalk:
             return
         for ex, _ in self.until_final(payment):
             yield ex
+        if not cancel:
+            return
         yield self.signed("PATCH", f"{PAYMENTS}/pix/payments/{payment}", self.client_payments(), cancel_body(cpf))[0]
         yield self.get_signed(f"{PAYMENTS}/pix/payments/{payment}", self.client_payments())[0]
         yield self.signed("PATCH", f"{PAYMENTS}/consents/{consent}/pix/payments", self.client_payments(), cancel_body(cpf))[0]

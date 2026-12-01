@@ -64,7 +64,9 @@ draws. Every body is signed with the walk's key, every POST and PATCH carries an
   does not fit, a schedule without `additionalInformation`); the settled payment sent again with
   its key (the same payment) and with its key and another amount (`ERRO_IDEMPOTENCIA`), and its
   cancellation (not allowed); a payment diverging from its consent; one beyond the balance
-  (`RJCT`); a scheduled one, cancelled, then the consent's cancellation of what is left;
+  (`RJCT`); a scheduled one, cancelled, then the consent's cancellation of what is left; last,
+  another scheduled one left `SCHD` (the payment status reports owe its `SCHD`; at the end, so the
+  draws of the payment routes before it are unchanged);
 - for the first company with multiple approvers: a consent approved by its first representative
   (`PARTIALLY_ACCEPTED`), a payment refused while it is pending, the second representative's
   approval (a login of its own) and the payment.
