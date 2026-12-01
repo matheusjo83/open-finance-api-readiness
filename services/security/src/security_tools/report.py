@@ -117,6 +117,8 @@ def judge(runs: list[Run]) -> dict[str, Any]:
         name = r.variant or "baseline"
         if r.probes is None:
             failures.append(f"run {n} ({name}): no probes")
+        if r.variant is None and r.probes is not None and {p["probe"] for p in r.probes} != set(probes_module.PROBES):
+            failures.append(f"run {n} (baseline): not every probe ran")
         if r.probes_error:
             failures.append(f"run {n} ({name}): probes without a result: {', '.join(r.probes_error)}")
         v = verdict(r)

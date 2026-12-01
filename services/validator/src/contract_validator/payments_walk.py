@@ -25,7 +25,7 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Iterator
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from .rules import Exchange
 
@@ -53,8 +53,11 @@ def consent_body(cpf: str, amount: str, day: date | None = None, scheduled: date
     return {"data": data}
 
 
-def payment_body(day: date, amount: str) -> dict:
-    e2e = f"E12345678{day:%Y%m%d}1500{uuid.uuid4().hex[:11]}"
+def payment_body(day: date, amount: str, at: datetime | None = None) -> dict:
+    """The Pix of a consent. The endToEndId's yyyyMMddHHmm is UTC: the submission's (`at`) for an
+    immediate Pix, the scheduled date at 15:00 for a scheduled one (Payments API 5.0.0)."""
+    stamp = at.astimezone(timezone.utc).strftime("%Y%m%d%H%M") if at is not None else f"{day:%Y%m%d}1500"
+    e2e = f"E12345678{stamp}{uuid.uuid4().hex[:11]}"
     return {"data": [{"endToEndId": e2e, "localInstrument": "MANU", "payment": {"amount": amount, "currency": "BRL"},
                       "creditorAccount": dict(CREDITOR_ACCOUNT), "cnpjInitiator": INITIATOR}]}
 
@@ -134,7 +137,8 @@ class PaymentsWalk:
     def pay(self, consent: str, cpf: str, day: date, amount: str, key: str | None = None,
             body: dict | None = None) -> tuple[Exchange, str | None]:
         token = self.auth.consent_token(consent, cpf, "payments")
-        ex, message = self.signed("POST", f"{PAYMENTS}/pix/payments", token, body or payment_body(day, amount), key)
+        immediate = self.clock() if day == self.payment_day() else None
+        ex, message = self.signed("POST", f"{PAYMENTS}/pix/payments", token, body or payment_body(day, amount, immediate), key)
         data = (message or {}).get("data")
         payment = data[0].get("paymentId") if ex.status == 201 and isinstance(data, list) and data else None
         return ex, payment
@@ -184,7 +188,7 @@ class PaymentsWalk:
             yield ex
         if not consent:
             return
-        key, body = str(uuid.uuid4()), payment_body(today, SETTLED_AMOUNT)
+        key, body = str(uuid.uuid4()), payment_body(today, SETTLED_AMOUNT, self.clock())
         ex, payment = self.pay(consent, cpf, today, SETTLED_AMOUNT, key, body)
         yield ex
         if payment:

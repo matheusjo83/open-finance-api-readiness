@@ -175,8 +175,12 @@ approval makes it `PARTIALLY_ACCEPTED`, the second's `AUTHORISED`; the approvals
 `PARTIALLY_ACCEPTED` consent it is 422 `CONSENTIMENTO_PENDENTE_AUTORIZACAO`, the consent left as
 it was; under any other state but `AUTHORISED`, `CONSENTIMENTO_INVALIDO`. Its amount, currency,
 instrument, creditor account and `proxy` must be the consent's (`PAGAMENTO_DIVERGENTE_CONSENTIMENTO`),
-and the date in its `endToEndId` the payment's (`PARAMETRO_INVALIDO`). A 201 or one of these
-422s consumes the consent (`CONSUMED`).
+and its `endToEndId`, whose `yyyyMMddHHmm` is UTC, the payment's moment (`PARAMETRO_INVALIDO`):
+within 12 hours of the processing for an immediate Pix, the scheduled date (at 15:00 UTC, the
+holder's window being that day in Brasília) for a scheduled one, and never a day that does not
+exist ("Data de liquidação inválida"). Until v3.1.0 the transmitter compared the date with the day
+in Brasília, so from 21:00 to midnight in Brasília it refused an immediate Pix stamped with its
+submission, as the spec asks. A 201 or one of these 422s consumes the consent (`CONSUMED`).
 
 It is settled by the clock in steps of `TRANSMITTER_SETTLEMENT_SECONDS` (2 by default): `RCVD`
 on creation; a step later `ACCP` if the debtor account's available balance, less the payments it

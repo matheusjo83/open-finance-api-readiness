@@ -382,8 +382,9 @@ def payment_consent_message() -> dict:
 
 
 def pix_message(consent: str) -> dict:
-    """The Pix of payment_consent_message, naming `consent`; endToEndId of now in Brasília."""
-    now = datetime.now(BRASILIA)
+    """The Pix of payment_consent_message, naming `consent`; endToEndId of now, in UTC (Payments
+    API 5.0.0)."""
+    now = datetime.now(timezone.utc)
     return {"data": [{"endToEndId": f"E{CREDITOR_ACCOUNT['ispb']}{now.strftime('%Y%m%d%H%M')}{secrets.token_hex(6)[:11]}",
                       "localInstrument": "MANU", "payment": {"amount": "1.00", "currency": "BRL"},
                       "creditorAccount": dict(CREDITOR_ACCOUNT), "cnpjInitiator": INITIATOR, "consentId": consent}]}
@@ -434,9 +435,20 @@ CHECKS: dict[str, Callable[[Target], tuple[bool, str]]] = {
 }
 
 
-def run_all(target: Target, checks: dict[str, Callable[[Target], tuple[bool, str]]] = CHECKS) -> list[dict]:
+def selected(probe_set: str = "all") -> list[Probe]:
+    """The probes of a run: all of them, or `fapi`, those of FAPI-BR's gaps (the gaps of the
+    accounts flavour), as CI's runs of those gaps take them (decision 58)."""
+    if probe_set == "all":
+        return list(PROBES.values())
+    if probe_set == "fapi":
+        return [p for p in PROBES.values() if variants.VARIANTS[p.gap].flavours == ("accounts",)]
+    raise ValueError(f"unknown PROBE_SET {probe_set}")
+
+
+def run_all(target: Target, checks: dict[str, Callable[[Target], tuple[bool, str]]] = CHECKS,
+            probe_set: str = "all") -> list[dict]:
     results = []
-    for probe in PROBES.values():
+    for probe in selected(probe_set):
         start = time.monotonic()
         try:
             passed, observed = checks[probe.id](target)
@@ -454,7 +466,7 @@ def main(variant: str | None) -> int:
     target = Target(issuer=os.environ["ISSUER"], gateway=os.environ["GATEWAY"].rstrip("/"),
                     internal=os.environ["TRANSMITTER_INTERNAL"].rstrip("/"),
                     directory=Path(os.environ.get("PROBE_DIR", "/probe")))
-    results = run_all(target)
+    results = run_all(target, probe_set=os.environ.get("PROBE_SET") or "all")
     for r in results:
         print("PROBE " + json.dumps(r))
     label = variants.label(variant)

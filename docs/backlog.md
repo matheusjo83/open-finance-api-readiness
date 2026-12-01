@@ -79,16 +79,14 @@ Designed on 2026-11-28 (decision 53), for v2.1.0.
 
 Item 20 was released as [v2.1.0](https://github.com/matheusjo83/open-finance-api-readiness/releases/tag/v2.1.0), with the reference and focused campaigns of 2026-11-28.
 
-## Later
+## Payments
 
-Each one is a release of its own, designed before it is built (sources, scope, defect classes,
-rules and their gate), as items 13, 19 and 20 were. What follows is the scope as seen now, what
-each depends on and the questions its design must answer. Suggested order: 21 to 24.
+Designed on 2026-11-28 (decision 54), for v3.0.0: a major version, since it adds signed messages
+to the walk as item 19 added the real flows.
 
-- [ ] **21. Payments (Pix)**: a second API family, likely a major version, since it adds signed
-  messages to the walk as item 19 added the real flows. Designed on 2026-11-28 (decision 54), for
-  v3.0.0: Payments 5.0.0, Pix immediate and single scheduled, a settlement that debits the Accounts
-  data, every message signed, business customers with multiple approvers.
+- [x] **21. Payments (Pix)** ([transmitter.md](transmitter.md#payments)): a second API family,
+  Payments 5.0.0, Pix immediate and single scheduled, a settlement that debits the Accounts data,
+  every message signed, business customers with multiple approvers.
   - [x] Stage 1: the transmitter ([transmitter.md](transmitter.md#payments)): Payments 5.0.0 pinned
     and linted (no 429 declared: a warning of its own rule); the seven operations with signed
     messages (400 `BAD_SIGNATURE`, 403 `INVALID_CLIENT`, the jti once) and idempotency; the consent
@@ -123,26 +121,35 @@ each depends on and the questions its design must answer. Suggested order: 21 to
   - [x] Stage 4: the suite's payments flavour in the local security campaign
     ([security.md](security.md#payments-backlog-item-21-stage-4), decision 58): the plan with
     `payments` in the scope, the transmitter's keystore stand-in, a payer among the realm's users;
-    seven payment variants of the transmitter, four probes of ours (in CI's `make security-gaps`);
+    seven payment variants of the transmitter, four probes of ours (in CI, at the baseline only);
     reference campaign 7 of 7 detected, the suite 3 and the probes 4.
-  - Scope: the Payments API (payment consent and Pix initiation), pinned from the portal, in the
-    transmitter with its status lifecycle; signed request and response bodies (JWS, as FAPI-BR
-    asks for payments) and the idempotency key.
-  - Layers: contract (the spec and the signatures); business (the payment against its consent's
-    amount and creditor, the order of the statuses, a repeated idempotency key answered with
-    the same payment); operational (the payments' SLAs and limits added to `requirements.json`);
-    security (the suite's payments plan, if it runs headless as the accounts plan does).
-  - Defect classes to consider: a missing or invalid signature, an idempotency key ignored (a
-    second payment), a status out of order, a payment beyond its consent.
-  - Depends on item 19 (the flows, the PKI for the signing keys).
-  - Questions: which version of the API and which Pix products (immediate only, or scheduled and
-    automatic too); whether the walk settles payments against a simulated SPI or stops at
-    acceptance.
-- [ ] **Payment status reports** (after item 21; decision 55): the server's reports of the
-  payments' final states (`/report-api/v1/payments/status`: ACSC, RJCT, CANC, SCHD), the
-  portal's checks between them and the payments' reports ("Comportamento e Qualidade Pagamentos x
-  Estados de Pagamento", 2084667493), and the payments measured by the history and the
-  operational job (`endpoints.measured`).
+
+Item 21 was released as [v3.0.0](https://github.com/matheusjo83/open-finance-api-readiness/releases/tag/v3.0.0), with the payments reference campaign and the payment security campaign of 2026-11-30.
+
+## Payment status reports
+
+Designed on 2026-11-30, for v3.1.0.
+
+- [ ] **Payment status reports** (decision 55 left them for an item of their own): the transmitter, as the
+  server, reports the walk's payments to the PCM's Payment Status API (`/report-api/v1/payments/status`:
+  `SCHD` at a scheduled payment's creation, `ACSC` or `RJCT` at the settlement, `CANC` at the cancellation),
+  and a PySpark job checks them against the payments' reports of both sides, by the portal's pages of
+  2026-11-17 (2084667493, 2253488217, 2084667477, 1215954945). A seeded draw in the transmitter's reporter
+  breaks some reports, labelled, in eight classes: the portal's five cross checks (`status-report-missing`,
+  `payment-type-mismatch`, `final-status-mismatch`, `reason-missing`, `schd-missing`), `status-report-late`
+  (after 08:00 in Brasília on D+1), `status-report-discarded` (an `eventDateTime` older than 7 days or in the
+  future, a property outside the contract) and `invalid-reason-code`. Gated in CI.
+  - Also in v3.1.0: the `endToEndId`'s time is UTC (12 hours of tolerance for an immediate Pix, the scheduled
+    date for a scheduled one), not the day in Brasília; CI's security check without the payment gaps; the
+    jobs' tests in CI back to 300 seconds or less.
+  - Left out: the payments measured by the history and the operational job (`endpoints.measured`).
+
+## Later
+
+Each one is a release of its own, designed before it is built (sources, scope, defect classes,
+rules and their gate), as items 13, 19, 20 and 21 were. What follows is the scope as seen now, what
+each depends on and the questions its design must answer. Suggested order: 22 to 24.
+
 - [ ] **22. Several institutions**: the receiver against many transmitters.
   - Scope: N transmitters, each an organisation with its own certificates, dataset and defect
     seed; a Directory stand-in (participants, their endpoints and keys) that the walk reads
