@@ -87,9 +87,14 @@ class Run:
     """A validation run through the proxy: the summary, the results and the proxy's labels."""
 
     def __init__(self, summary: dict, results: list[dict], exchanges: list[dict], labels: list[dict],
-                 client_reports: list[dict], server_reports: list[dict]) -> None:
+                 client_reports: list[dict], server_reports: list[dict], status_reports: list[dict] = ()) -> None:
+        # The labels of the exchanges, and apart those of the payments' status reports (one per
+        # payment, route payment-status: not exchanges of the walk).
+        self.status_labels = [r for r in labels if r["route"] == "payment-status"]
+        labels = [r for r in labels if r["route"] != "payment-status"]
         self.summary, self.results, self.exchanges, self.labels = summary, results, exchanges, labels
         self.client_reports, self.server_reports = client_reports, server_reports
+        self.status_reports = list(status_reports)
         self.label_of = {r["interaction_id"]: r for r in labels}
 
     def joined(self) -> list[tuple[dict, dict]]:
@@ -115,7 +120,7 @@ def validate(specs, signing):
         summary = run(client, specs, store, walker=make_walker(client, signing))
         client.post("/_proxy/flush")
         return Run(summary, store.records("contract/"), store.records("exchanges/"), labels.records(),
-                   store.records("pcm/client/"), labels.records("pcm/server/"))
+                   store.records("pcm/client/"), labels.records("pcm/server/"), labels.records("pcm/payment-status/"))
 
     yield make
     for client in opened:

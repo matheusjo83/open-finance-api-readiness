@@ -23,7 +23,8 @@ s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name=os.e
                   config=Config(s3={"addressing_style": "path"}))
 bucket = os.environ.get("LABELS_BUCKET", "lakehouse")
 prefixes = [f"labels/run={run_id}/", f"contract/run={run_id}/", f"exchanges/run={run_id}/",
-            f"pcm/client/run={run_id}/", f"pcm/server/run={run_id}/", f"reports/{run_id}/"]
+            f"pcm/client/run={run_id}/", f"pcm/server/run={run_id}/", f"pcm/payment-status/run={run_id}/",
+            f"reports/{run_id}/"]
 
 
 def add(tar: tarfile.TarFile, name: str, body: bytes) -> None:

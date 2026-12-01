@@ -120,7 +120,8 @@ def test_live_runs_pair_completely(spark):
     for name in ("clean", "default"):
         tables = operational_job.build(spark, *operational_job.read_run(spark, f"file://{RUNS}", name), req)
         pairing = {r["pairing"]: r["count"] for r in tables["pairs"].groupBy("pairing").count().collect()}
-        labels = spark.read.json(f"{RUNS}/labels/run={name}/").count()
+        # The exchanges' labels (the payment status reports' are labelled per payment, apart).
+        labels = spark.read.json(f"{RUNS}/labels/run={name}/").where("route != 'payment-status'").count()
         assert pairing == {"PAIRED": labels}, name
         assert tables["endpoint_day"].agg({"calls": "sum"}).first()[0] == labels
         assert tables["endpoint_day"].where("p95_ms is null").count() == 0

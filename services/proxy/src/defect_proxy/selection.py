@@ -19,13 +19,15 @@ import random
 
 from .catalogue import CATALOGUE, PAYMENT_ROUTE_NAMES, PAYMENT_ROUTES, ROUTES, Defect, Exchange
 from .limits import LIMIT_CATALOGUE
+from .status_reports import STATUS_CATALOGUE, check_rates as check_status_rates
 
 
 def parse_rates(raw: str | None) -> dict[str, float]:
     """Per-class rates: the defaults, overridden by a JSON object (DEFECT_RATES). The response
     classes and the limit classes are two draws: the limit classes add up to at most 1, and so
     do the response classes that can apply to one route (route_total)."""
-    rates = {d.id: d.default_rate for d in CATALOGUE} | {d.id: d.default_rate for d in LIMIT_CATALOGUE}
+    rates = ({d.id: d.default_rate for d in CATALOGUE} | {d.id: d.default_rate for d in LIMIT_CATALOGUE}
+             | {d.id: d.default_rate for d in STATUS_CATALOGUE})
     if raw:
         override = json.loads(raw)
         unknown = set(override) - set(rates)
@@ -42,6 +44,7 @@ def parse_rates(raw: str | None) -> dict[str, float]:
     total = sum(rates[d.id] for d in LIMIT_CATALOGUE)
     if total > 1 + 1e-9:
         raise ValueError(f"limit defect rates add up to {total:.2f}; at most 1 so one draw picks one class")
+    check_status_rates(rates)
     return rates
 
 

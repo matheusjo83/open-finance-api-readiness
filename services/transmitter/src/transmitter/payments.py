@@ -58,6 +58,8 @@ MAX_SCHEDULE = timedelta(days=730)
 OFFERED_INSTRUMENTS = {"MANU", "DICT"}
 ACCOUNT_TYPES = {"CONTA_DEPOSITO_A_VISTA": "CACC", "CONTA_POUPANCA": "SVGS", "CONTA_PAGAMENTO_PRE_PAGA": "TRAN"}
 FINAL = {"ACSC", "RJCT", "CANC"}
+# What the holder reports to the PCM's Payment Status API: the schedule and the final states.
+REPORTED_STATUSES = {"SCHD", "ACSC", "RJCT", "CANC"}
 AMOUNT_RE = re.compile(r"^\d{1,16}\.\d{2}$")
 DATE_RE = re.compile(r"^(\d{4})-(1[0-2]|0?[1-9])-(3[01]|[12][0-9]|0?[1-9])$")
 E2E_RE = re.compile(r"^E([0-9A-Z]{8})([0-9]{4})(0[1-9]|1[0-2])(0[1-9]|[1-2][0-9]|3[0-1])(2[0-3]|[01][0-9])([0-5][0-9])([a-zA-Z0-9]{11})$")
@@ -167,6 +169,9 @@ class Payment:
     rejection: Rejection | None = None
     cancellation: dict | None = None
     statuses: list[tuple[str, datetime]] = field(default_factory=list)
+    # The organisation that initiated it (the certificate's, or the stand-in's), for the PCM's
+    # payment status reports.
+    client_org: str | None = None
 
     def __post_init__(self) -> None:
         self.status_updated = self.status_updated or self.created
@@ -291,7 +296,7 @@ class PaymentStore:
 
     # --- payments ---------------------------------------------------------------------------
 
-    def initiate(self, consent: PaymentConsent, items: list, now: datetime) -> Payment:
+    def initiate(self, consent: PaymentConsent, items: list, now: datetime, client_org: str | None = None) -> Payment:
         """A payment under an AUTHORISED consent, or a Refusal; the consent is consumed on both
         but the refusals that leave it as it was."""
         with self.lock:
@@ -310,10 +315,31 @@ class PaymentStore:
             payment = Payment(
                 payment_id=f"PAY-{uuid.uuid4().hex[:24]}", consent_id=consent.consent_id,
                 end_to_end_id=item["endToEndId"], request=item, debtor=dict(consent.debtor),
-                account_id=consent.account_id, created=now, scheduled=consent.scheduled)
+                account_id=consent.account_id, created=now, scheduled=consent.scheduled, client_org=client_org)
             self.payments[payment.payment_id] = payment
             consent.set("CONSUMED", now)
             return payment
+
+    def status_events(self, now: datetime) -> list[dict]:
+        """The payments' changes to the states the PCM's Payment Status API reports (SCHD, ACSC,
+        RJCT, CANC; portal page 1215954945), each payment settled up to now, in time order."""
+        events = []
+        with self.lock:
+            for payment in self.payments.values():
+                self.settle(payment, now)
+                for status, at in payment.statuses:
+                    if status not in REPORTED_STATUSES:
+                        continue
+                    event = {"paymentId": payment.payment_id, "consentId": payment.consent_id,
+                             "clientOrgId": payment.client_org, "paymentStatus": status,
+                             "paymentType": "SCHEDULED" if payment.scheduled is not None else "IMMEDIATE",
+                             "eventDateTime": at.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+                    if status == "RJCT" and payment.rejection is not None:
+                        event["statusReasonCode"] = payment.rejection.code
+                    if status == "CANC" and payment.cancellation is not None:
+                        event["statusReasonCode"] = payment.cancellation["reason"]
+                    events.append(event)
+        return sorted(events, key=lambda e: (e["eventDateTime"], e["paymentId"]))
 
     def payment(self, payment_id: str, now: datetime) -> Payment | None:
         with self.lock:

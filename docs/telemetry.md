@@ -12,6 +12,7 @@ overload and reporting ([operational.md](operational.md)).
 |---|---|---|
 | CLIENT | contract validator, with its results | `s3://lakehouse/pcm/client/run=<run_id>/part-NNNNN-<walk_id>.jsonl` |
 | SERVER | defect proxy, with its labels | `s3://lakehouse/pcm/server/run=<run_id>/part-NNNNN-<pod>.jsonl` |
+| SERVER, payment status | defect proxy, from the transmitter's record ([below](#payment-status-reports)) | `s3://lakehouse/pcm/payment-status/run=<run_id>/part-NNNNN-<pod>.jsonl` |
 
 Each line is `{"run_id", "sent_at", "report"}` (the client adds `walk_id`). `report` is the body
 the PCM would receive, valid against its OpenAPI file but for the cases below; `sent_at` is when
@@ -84,11 +85,43 @@ earlier exchanges:
 
 The server reports `dropReason` on the `POST /consents` of both APIs. The server's
 `serverOrgId` is the transmitter's organisationId as `GET /mock/seed` lists it (the PKI's in the
-cluster), on both sides. The payment status reports (`/report-api/v1/payments/status`) and the
-portal's checks between them and these are left for an item of their own (the backlog).
+cluster), on both sides. Only the client's reports carry the payments (`paymentList`,
+`paymentType`): the portal's checks of the payment status reports compare them with the
+initiator's reports.
 
 No token, account or customer identifier leaves in a report: the consent id is the PCM's own
 field, and the token goes only as its hash.
+
+## Payment status reports
+
+The holder reports its payments' scheduled and final states to the PCM's Payment Status API
+(`POST /report-api/v1/payments/status`, PaymentStatusRequest of the pinned PCM file; portal pages
+"Dados Relativos aos Estados de Pagamento" 1215954945 and "Campos Obrigatórios e Opcionais"
+1211858945, 2026-11-17): one report per change to `SCHD`, `ACSC`, `RJCT` or `CANC`, with the
+payment, its consent, the initiator's organisation (`clientOrgId`), the type (`IMMEDIATE`,
+`SCHEDULED`), the time of the change in UTC (`eventDateTime`) and, for `RJCT` and `CANC`, the
+reason (`statusReasonCode`: the payment's `rejectionReason.code`, the cancellation's reason).
+
+The transmitter keeps the record of the changes (`GET /mock/payment-status-events`, a stand-in);
+on `POST /_proxy/flush`, which the walk calls at its end, the defect proxy reads it and writes the
+reports of each payment not reported yet, with the reporting classes drawn on them
+([defects.md](defects.md#reporting-classes)). `sent_at` is the simulated moment of sending: the
+flush's (never before the event), later for a late report. The deadline is 08:00 in Brasília of
+the day after the event's day in Brasília, and a report older than 7 days is discarded.
+
+A payment class of the proxy may answer a payment the transmitter never had (`idempotency-ignored`'s
+second payment, the 201s of `idempotency-conflict-accepted`, `payment-diverges-accepted`,
+`pending-approval-paid`). The proxy reports those as a holder that accepted them would (`ACSC`, or
+`SCHD` for a scheduled consent, at the moment it answered), drawn and labelled like the others:
+a business defect is not a reporting one too, as a changed message is signed again (decision 56).
+
+A walk of the CI's five customers has 9 payments and 10 changes: six immediate payments settled
+(`ACSC`), one beyond the balance (`RJCT` `SALDO_INSUFICIENTE`), one scheduled and cancelled
+(`SCHD`, `CANC` `CANCELADO_AGENDAMENTO`) and one scheduled and left so (`SCHD`).
+
+Found in the sources: the portal's `paymentType` has `AUTOMATIC`, which the pinned PCM file does
+not; `statusReasonCode` is "Sim" (required) in the portal's table of fields, but required only for
+`RJCT` and `CANC` in its description, the PCM file and the discard rules.
 
 ## The PCM's OpenAPI file and the portal
 

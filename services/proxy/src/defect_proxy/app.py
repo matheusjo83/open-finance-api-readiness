@@ -31,6 +31,7 @@ from .labels import LabelSink
 from .limits import LimitDefects
 from .payment_defects import SETTLEMENT, Memory, settlement_follow_up
 from .selection import choose, request_key
+from .status_reports import PATH as STATUS_PATH, ROUTE as STATUS_ROUTE, choose as choose_status, payments_of, reported
 from .telemetry import Parties, TelemetryMiddleware
 
 HOP_BY_HOP = {"connection", "keep-alive", "transfer-encoding", "te", "trailer", "upgrade", "proxy-authorization",
@@ -46,14 +47,25 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
                clock=lambda: datetime.now(timezone.utc), signer: Signer | None = None) -> Starlette:
     """`signer`: the transmitter's signing key of the Payments API (jws.py); without it the
     classes that change a signed message do not apply."""
-    # The server's PCM reports: same store and run as the labels.
+    # The server's PCM reports: same store and run as the labels; and the holder's payment status
+    # reports (status_reports.py), written on POST /_proxy/flush.
     reports = LabelSink(sink.store, sink.run_id, sink.max_buffer, kind="pcm/server")
+    status_reports = LabelSink(sink.store, sink.run_id, sink.max_buffer, kind="pcm/payment-status")
+    reported_payments: dict[str, int] = {}  # paymentId -> its order in the run
+    # The payments the proxy made up (a payment class's 201: the transmitter knows nothing of them),
+    # as the events a holder that accepted them would record: reported like the others, so a
+    # business defect is not a reporting one too (as a changed message is signed again).
+    synthetic_events: list[dict] = []
+
+    def paid_ids(message) -> list[dict]:
+        data = (message or {}).get("data") if isinstance(message, dict) else None
+        return [d for d in data if isinstance(d, dict) and d.get("paymentId")] if isinstance(data, list) else []
 
     if isinstance(upstream, str):
         client = httpx2.AsyncClient(base_url=upstream, timeout=10.0)
     else:  # tests: the transmitter in process
         client = httpx2.AsyncClient(transport=upstream, base_url="http://transmitter", timeout=10.0)
-    counters = {"exchanges": 0, "defects": 0}
+    counters = {"exchanges": 0, "defects": 0, "status_payments": 0}
     limit_defects = LimitDefects(seed, rates)
     seeded: dict[str, str] = {}
     # The last token that got a 2XX for each consent (through the gateway: JWTs), and how many
@@ -176,6 +188,7 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         key = request_key(seed, ex)
         occurrences[key] += 1
         injection, defect = None, None
+        upstream_paid = {d["paymentId"] for d in paid_ids(ex.message)} if ex.route == "payments.create" else set()
         refused = limit_defects.apply(ex, origin, clock())
         # A hidden settlement's account (settlement-not-reflected) is changed without a draw.
         follow_up = None if refused else settlement_follow_up(ex)
@@ -206,6 +219,18 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         }
         if sink.add(record):
             asyncio.create_task(sink.aflush())
+        if ex.route == "payments.create" and ex.status == 201:
+            for item in paid_ids(ex.message):
+                if item["paymentId"] in upstream_paid:
+                    continue
+                consent = memory.consents.get(item.get("consentId")) or {}
+                scheduled = bool(((consent.get("payment") or {}).get("schedule")))
+                synthetic_events.append({
+                    "paymentId": item["paymentId"], "consentId": item.get("consentId"),
+                    "clientOrgId": origin or current.get("parties", parties).client_org_id,
+                    "paymentStatus": "SCHD" if scheduled else "ACSC",
+                    "paymentType": "SCHEDULED" if scheduled else "IMMEDIATE",
+                    "eventDateTime": clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
         memory.observe(ex, request_key(seed, ex, occurrences[key]), rates.get(SETTLEMENT.id, 0.0))
 
         if defect is None and ex.status == upstream_response.status_code:
@@ -226,11 +251,46 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
                              "labels_written": sink.written, "reports_prefix": reports.prefix,
                              "reports_written": reports.written, **counters})
 
+    async def report_statuses() -> None:
+        """The payment status reports of the payments not reported yet (status_reports.py): each
+        payment once, with its draw and its label."""
+        response = await client.get("/mock/payment-status-events")
+        if response.status_code != 200:
+            return
+        now = clock()
+        events = sorted(response.json().get("events", []) + synthetic_events,
+                        key=lambda e: (e["eventDateTime"], e["paymentId"]))
+        for payment in payments_of(events):
+            if payment.payment_id in reported_payments:
+                continue
+            ordinal = reported_payments[payment.payment_id] = len(reported_payments) + 1
+            chosen = choose_status(seed, rates, payment, ordinal)
+            defect, rng = chosen if chosen else (None, None)
+            out = reported(payment, now, defect, rng)
+            for report, sent in zip(out.reports, out.sent_at):
+                status_reports.add({"run_id": sink.run_id,
+                                    "sent_at": sent.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                                    "report": report})
+            counters["status_payments"] += 1
+            counters["defects"] += defect is not None
+            first = payment.events[0]
+            sink.add({
+                "run_id": sink.run_id, "ts": now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                "interaction_id": f"{STATUS_ROUTE}:{payment.payment_id}", "method": "POST", "path": STATUS_PATH,
+                "route": STATUS_ROUTE, "query": None, "consent": first["consentId"], "origin": first["clientOrgId"],
+                "upstream_status": None, "status": None, "seed": seed,
+                "defect_class": defect.id if defect else None, "defect_layer": defect.layer if defect else None,
+                "defect_variant": out.variant, "defect_target": out.target, "defect_detail": out.detail,
+            })
+
     async def flush(request: Request) -> Response:
+        await report_statuses()
         await sink.aflush()
         await reports.aflush()
+        await status_reports.aflush()
         return JSONResponse({"run_id": sink.run_id, "labels_written": sink.written, "labels_prefix": sink.prefix,
-                             "reports_written": reports.written, "reports_prefix": reports.prefix})
+                             "reports_written": reports.written, "reports_prefix": reports.prefix,
+                             "status_reports_written": status_reports.written, "status_reports_prefix": status_reports.prefix})
 
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette):
@@ -250,6 +310,7 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
                 await sink.aflush()
             finally:
                 await reports.aflush()
+                await status_reports.aflush()
             await client.aclose()
 
     methods = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
