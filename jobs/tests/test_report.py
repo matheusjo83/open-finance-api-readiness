@@ -40,6 +40,7 @@ def test_wilson():
     assert p == 1 and high == 1 and 0.72 < low < 0.73
 
 
+@pytest.mark.xdist_group("default")
 def test_default_run_holds_the_invariants(runs):
     agg, metrics = report(runs, "default")
     assert gate(metrics) == []
@@ -53,6 +54,7 @@ def test_default_run_holds_the_invariants(runs):
         assert c["detected"] + c["inconclusive"] + c["missed"] == c["positives"]
 
 
+@pytest.mark.xdist_group("payments")
 def test_payments_run_holds_the_invariants(runs):
     """The payment classes, each found by its rule: precision 1 per rule but matches-consent, which
     also finds a key's conflict accepted (a payment diverging from its consent)."""
@@ -63,6 +65,7 @@ def test_payments_run_holds_the_invariants(runs):
     assert len(fired) == 8 and all(r["precision"] == 1 for r in fired)
 
 
+@pytest.mark.xdist_group("default")
 def test_rule_precision_and_matrix(runs):
     _, metrics = report(runs, "default")
     rules = by(metrics["by_rule"], "rule")
@@ -74,6 +77,7 @@ def test_rule_precision_and_matrix(runs):
     assert any(label == "missing-interaction-id" and rule == "interaction-id.echo" for label, rule in cells)
 
 
+@pytest.mark.xdist_group("default")
 def test_gate_catches_a_false_positive(runs):
     agg, _ = report(runs, "default")
     agg["by_label"]["clean"] = {**agg["by_label"]["clean"], "business_flagged": 1}
@@ -81,6 +85,7 @@ def test_gate_catches_a_false_positive(runs):
     assert problems and "business precision" in problems[0]
 
 
+@pytest.mark.xdist_group("default")
 def test_gate_catches_a_miss(runs):
     agg, _ = report(runs, "default")
     row = agg["by_label"]["undeclared-field"]
@@ -88,6 +93,7 @@ def test_gate_catches_a_miss(runs):
     assert any("undeclared-field: 1 missed" in p for p in gate(compute(agg)))
 
 
+@pytest.mark.xdist_group("default")
 def test_several_runs_add_up(runs):
     one, _ = report(runs, "default")
     both, metrics = report(runs, "default", "clean")
@@ -95,7 +101,7 @@ def test_several_runs_add_up(runs):
     assert gate(metrics) == []
 
 
-@pytest.mark.parametrize("name", ["clean", "default"])
+@pytest.mark.parametrize("name", [pytest.param(n, marks=pytest.mark.xdist_group(n)) for n in ("clean", "default")])
 def test_markdown(runs, name):
     agg, metrics = report(runs, name)
     text = markdown(name, agg, metrics, gate(metrics))

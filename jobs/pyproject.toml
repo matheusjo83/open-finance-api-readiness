@@ -10,6 +10,8 @@ dependencies = []
 dev = [
     "pyspark==3.5.9",
     "pytest",
+    # The tests in two workers (make jobs-test), grouped by the run they build.
+    "pytest-xdist",
 ]
 
 [tool.uv]
