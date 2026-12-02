@@ -314,6 +314,9 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         Events of a payment already drawn are sent at the next flush: left out if it was drawn
         `status-report-missing`, with the other type if `payment-type-mismatch`, as they are
         otherwise (decision 63)."""
+        # The transmitter's organisation first: the labels name the institution (decision 66),
+        # also when the flush comes before any exchange.
+        await learn_parties()
         try:
             response = await client.get("/mock/payment-status-events")
         except httpx2.TransportError:  # the transmitter is down or slow: the next flush reports them

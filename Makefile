@@ -94,7 +94,7 @@ load_image = scripts/load-image.sh $(CLUSTER) $(1) $(2) $(IMAGES_CACHE)
 
 .PHONY: tools charts specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
-  institutions-apply institutions-deploy institutions-smoke \
+  institutions-apply institutions-deploy institutions-smoke institutions-campaign \
   security-test security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
   validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign payments-campaign status-campaign reports \
   up smoke diagnose down
@@ -582,6 +582,12 @@ payments-campaign:
 STATUS_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0, "broken-pagination": 0, "consent-not-enforced": 0, "transaction-outside-window": 0, "broken-extension-history": 0, "extension-not-reflected": 0, "permission-rule-ignored": 0, "wrong-permission-error": 0, "permissions-not-trimmed": 0, "pending-resource-served": 0, "multiple-approval-ignored": 0, "bad-signature": 0, "wrong-claims": 0, "unsigned-response": 0, "idempotency-ignored": 0, "idempotency-conflict-accepted": 0, "payment-diverges-accepted": 0, "pending-approval-paid": 0, "consent-not-consumed": 0, "status-regression": 0, "cancellation-wrongly-accepted": 0, "settlement-not-reflected": 0, "status-report-missing": 0.05, "payment-type-mismatch": 0.05, "final-status-mismatch": 0.05, "reason-missing": 0.25, "schd-missing": 0.25, "status-report-late": 0.05, "status-report-discarded": 0.05, "invalid-reason-code": 0.25}
 status-campaign:
 	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),payment-status-$$(date -u +%Y%m%d))" '$(STATUS_RATES)'
+
+# The reference campaign of several institutions (decision 68): all three deployed and listed, a
+# run per defect seed with a walk per institution, one report over all
+# (scripts/institutions-campaign.sh). CI's two institutions are put back at the end.
+institutions-campaign:
+	scripts/institutions-campaign.sh "$(SEEDS)" "$(or $(REPORT_NAME),institutions-$$(date -u +%Y%m%d))"
 
 up: platform image transmitter-deploy proxy-deploy auth-deploy institutions-apply
 
