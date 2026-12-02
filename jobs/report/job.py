@@ -3,7 +3,7 @@ each layer (metrics.py, docs/report.md).
 
 Reads the labels from s3a://lakehouse/labels/run=<id>/ (and keeps them as the bronze table
 lake.ofb.labels), the exchanges, contract results and business checks from Iceberg. Writes
-lake.ofb.detection_{by_layer,by_class,by_rule,matrix}, partitioned by report name, and the
+lake.ofb.detection_{by_layer,by_class,by_rule,by_institution,matrix}, partitioned by report name, and the
 Markdown report to <source>/reports/<name>/report.md. Prints both.
 
 Usage: job.py --runs <id>[,<id>...] [--name <report>] [--source s3a://lakehouse] [--gate]
@@ -51,7 +51,7 @@ def write_text(spark: SparkSession, uri: str, text: str) -> None:
         out.close()
 
 
-TEXT_COLUMNS = {"defect_class", "layer", "rule", "targets", "label", "report", "runs"}
+TEXT_COLUMNS = {"defect_class", "layer", "rule", "targets", "label", "report", "runs", "institution"}
 RATIO_PREFIXES = ("precision", "recall")
 
 
@@ -105,7 +105,8 @@ def main() -> int:
 
     generated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     for part, rows_ in (("by_layer", metrics["by_layer"]), ("by_class", metrics["by_class"]),
-                        ("by_rule", metrics["by_rule"]), ("matrix", metrics["matrix"])):
+                        ("by_rule", metrics["by_rule"]), ("by_institution", metrics["by_institution"]),
+                        ("matrix", metrics["matrix"])):
         replace_partitions(spark, f"{NAMESPACE}.detection_{part}",
                            table_rows(spark, rows_, name, ",".join(runs), generated_at,
                                       columns=["label", "rule", "exchanges"]), column="report")
@@ -118,6 +119,10 @@ def main() -> int:
                                   "layers": {r["layer"]: {"precision": r["precision"], "recall_strict": r["recall_strict"],
                                                           "recall_conditional": r["recall_conditional"]}
                                              for r in metrics["by_layer"]},
+                                  "institutions": {org: {r["layer"]: {"precision": r["precision"], "positives": r["positives"],
+                                                                     "detected": r["detected"], "flagged": r["flagged"]}
+                                                         for r in metrics["by_institution"] if r["institution"] == org}
+                                                   for org in sorted({r["institution"] for r in metrics["by_institution"]})},
                                   "gate": problems or "ok"}), flush=True)
     spark.stop()
     return 1 if args.gate and problems else 0

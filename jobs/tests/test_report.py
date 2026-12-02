@@ -116,3 +116,32 @@ def test_markdown(runs, name):
     for section in ("## By layer", "## By defect class", "## By rule", "## Who found what", "## Gate"):
         assert section in text
     assert "All invariants hold" in text or name == "clean"
+
+
+def test_each_institution_is_measured_apart(runs):
+    """Decision 67: two institutions in one report (the default run as A, the clean run as B):
+    each measured apart, adding up to the whole; a clean institution flags nothing, and the gate
+    names an institution where it does."""
+    from pyspark.sql import functions as F
+
+    def at(df, org):
+        return df.withColumn("server_org_id", F.lit(org))
+
+    a, b = runs("default"), runs("clean")
+    rows = per_exchange(at(a.tables["exchanges"], "A").unionByName(at(b.tables["exchanges"], "B")),
+                        a.tables["contract_results"].unionByName(b.tables["contract_results"]),
+                        a.tables["business_checks"].unionByName(b.tables["business_checks"]),
+                        at(a.labels, "A").unionByName(at(b.labels, "B"), allowMissingColumns=True))
+    agg = aggregates(rows)
+    metrics = compute(agg)
+    assert gate(metrics) == []
+    by = {(r["institution"], r["layer"]): r for r in metrics["by_institution"]}
+    assert {org for org, _ in by} == {"A", "B"}
+    for layer in metrics["by_layer"]:
+        for key in ("positives", "detected", "flagged"):
+            assert by["A", layer["layer"]][key] + by["B", layer["layer"]][key] == layer[key]
+    assert all(by["B", l][k] == 0 for l in ("contract", "business", "reporting") for k in ("positives", "flagged"))
+    assert by["A", "contract"]["positives"] > 0 and "## By institution" in markdown("x", agg, metrics, [])
+    # One clean unit of B flagged by the business layer.
+    agg["by_institution"]["B"]["clean"] = {**agg["by_institution"]["B"]["clean"], "business_flagged": 1}
+    assert any(p.startswith("institution B: no defect, 1 units flagged") for p in gate(compute(agg)))

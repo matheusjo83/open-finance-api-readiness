@@ -80,6 +80,17 @@ another run. Every exchange, contract result and label carries the institution's
 (`server_org_id`), and the PCM reports carry it as `serverOrgId`. Without `DIRECTORY`, the walk
 is v3's: one institution at `TARGET`, `ISSUER` and `INTERNAL` (the jobs' tests export runs so).
 
+## Reports per institution
+
+The detection report measures each layer per institution as well as in all (decision 67): every
+exchange carries its institution, and every payment of the status reports through its label.
+The gate holds in each institution, and one without any defect, `beta` in CI, must have nothing
+flagged in any layer: a false positive there names the institution. The operational job was
+already per institution: `serverOrgId` is in the PCM's pairing and in the key of every verdict
+(endpoint-day, institution-day, month), and the live reports of both institutions pair in
+`make telemetry-smoke`. The generated 90-day history keeps one institution (one synthetic
+organisation); a history of several is left out.
+
 ## Running it
 
 ```bash
