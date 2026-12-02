@@ -131,6 +131,11 @@ jobs:
       - name: Authorisation server (Keycloak, the transmitter's mTLS gateway)
         run: make auth-deploy
 
+      # The other institutions CI deploys (infra/institutions.json: a clean one) and the
+      # Directory's stand-in listing every one (decision 65).
+      - name: Institutions (the other transmitters, their realms and gateways, the Directory)
+        run: make institutions-apply institutions-smoke
+
       - name: Contract validator (image, Job through the gateway and the proxy, real flows, results joined with the labels)
         run: make validate validator-smoke
 

@@ -1,0 +1,88 @@
+{
+ "about": "The transmitting institutions (backlog item 22, v4.0.0, decision 65). The first keeps the names of v3 (realm ofb; transmitter, proxy, gateway) and its organisationId; the others add -<slug> to each. Synthetic: names, CNPJs and keys are made up. profile: the proxy's DEFECT_RATES, in `profiles` (clean: every class off; default: the catalogue's; business-boosted: the focused campaign's). seed: the proxy's defect seed; data_seed: the transmitter's dataset. ci: whether CI deploys it.",
+ "institutions": [
+  {
+   "slug": "alfa",
+   "name": "Banco Sintetico Alfa S.A.",
+   "cnpj_root": "11222333",
+   "profile": "default",
+   "seed": 218,
+   "ci": true,
+   "data_seed": 42
+  },
+  {
+   "slug": "beta",
+   "name": "Banco Sintetico Beta S.A.",
+   "cnpj_root": "44555666",
+   "profile": "clean",
+   "seed": 219,
+   "ci": true,
+   "data_seed": 43
+  },
+  {
+   "slug": "gama",
+   "name": "Banco Sintetico Gama S.A.",
+   "cnpj_root": "77888999",
+   "profile": "business-boosted",
+   "seed": 220,
+   "ci": false,
+   "data_seed": 44
+  }
+ ],
+ "profiles": {
+  "clean": {
+   "missing-required-field": 0,
+   "invalid-format": 0,
+   "missing-interaction-id": 0,
+   "undeclared-field": 0,
+   "inconsistent-balance": 0,
+   "broken-pagination": 0,
+   "consent-not-enforced": 0,
+   "transaction-outside-window": 0,
+   "broken-extension-history": 0,
+   "extension-not-reflected": 0,
+   "permission-rule-ignored": 0,
+   "wrong-permission-error": 0,
+   "permissions-not-trimmed": 0,
+   "pending-resource-served": 0,
+   "multiple-approval-ignored": 0,
+   "bad-signature": 0,
+   "wrong-claims": 0,
+   "unsigned-response": 0,
+   "idempotency-ignored": 0,
+   "idempotency-conflict-accepted": 0,
+   "payment-diverges-accepted": 0,
+   "pending-approval-paid": 0,
+   "consent-not-consumed": 0,
+   "status-regression": 0,
+   "cancellation-wrongly-accepted": 0,
+   "settlement-not-reflected": 0,
+   "status-report-missing": 0,
+   "payment-type-mismatch": 0,
+   "final-status-mismatch": 0,
+   "reason-missing": 0,
+   "schd-missing": 0,
+   "status-report-late": 0,
+   "status-report-discarded": 0,
+   "invalid-reason-code": 0
+  },
+  "default": {},
+  "business-boosted": {
+   "missing-required-field": 0,
+   "invalid-format": 0,
+   "missing-interaction-id": 0,
+   "undeclared-field": 0,
+   "inconsistent-balance": 0.3,
+   "broken-pagination": 0.25,
+   "consent-not-enforced": 0.1,
+   "transaction-outside-window": 0.05,
+   "broken-extension-history": 0.15,
+   "extension-not-reflected": 0.15,
+   "permission-rule-ignored": 0.3,
+   "wrong-permission-error": 0.3,
+   "permissions-not-trimmed": 0.3,
+   "pending-resource-served": 0.4,
+   "multiple-approval-ignored": 0.5
+  }
+ }
+}

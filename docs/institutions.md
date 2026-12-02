@@ -1,0 +1,75 @@
+# Several institutions
+
+Backlog item 22 (v4.0.0, decision 65): the receiver against several transmitting institutions,
+found through a stand-in of the Open Finance Brasil Directory. This page is stage 1: the
+institutions, their realms and deployments, and the Directory. The walk still calls the first
+institution only; stage 2 makes it read the Directory.
+
+## The institutions
+
+`infra/institutions.json` lists them, all synthetic:
+
+| Slug | Profile | Defect seed | Dataset seed | In CI |
+|---|---|---|---|---|
+| `alfa` | `default`: the catalogue's rates | 218 | 42 | yes |
+| `beta` | `clean`: every class off | 219 | 43 | yes |
+| `gama` | `business-boosted`: the focused campaign's rates | 220 | 44 | no (the campaign) |
+
+`profiles` holds each profile's `DEFECT_RATES` (a proxy test checks that `clean` turns off every
+class). Each institution has a CNPJ with valid check digits from its `cnpj_root` and an
+organisationId (uuid5 of its transmitter's name).
+
+The first keeps v3's names and organisationId: realm `ofb`, Services `transmitter`, `proxy` and
+`gateway`. The security layer (the conformance suite and our probes) runs against it, unchanged.
+The others add `-<slug>`: realm `ofb-beta`, `transmitter-beta`, `proxy-beta`, `gateway-beta`.
+
+## What each has
+
+- **Keys** (`services/security` pki.py): its resource server's mTLS certificate and signing key
+  (token introspection), its signing key of the Payments API's messages, and its gateway's TLS
+  certificate.
+- **A realm** in the one Keycloak (realm.py): the first's has the suite's clients, our probes' and
+  the test users; the others' have the walk's client (its tokens for that institution's
+  transmitter) and the transmitter's introspection client, under the same FAPI-BR policy. The
+  consent mapper approves at the transmitter of its realm (`ofb` → `transmitter`,
+  `ofb-<slug>` → `transmitter-<slug>`).
+- **A transmitter, a defect proxy and an mTLS gateway** (k8s.py, `make institutions-apply`):
+  rendered from the first's manifests (`infra/k8s/transmitter.yaml`, `proxy.yaml`, the gateway of
+  `auth.yaml` and `infra/security/gateway.conf`) with the names changed, its realm and client,
+  its gateway as the payments' audience, its seeds and its profile's rates, and Secrets with its
+  keys under the names the images read. About 115 MiB per institution in kind.
+
+## The Directory's stand-in
+
+`http://directory.ofb.svc` (nginx, `directory.py`), in the shape of the Directory's participants
+listing (https://data.directory.openbankingbrasil.org.br/participants, read on 2026-12-01):
+
+- `GET /participants`: an array of organisations (`OrganisationId`, `Status`,
+  `OrganisationName`, `RegistrationNumber` (the CNPJ), `RegistrationId` (its root),
+  `AuthorisationServers`, `OrgDomainClaims`, `OrgDomainRoleClaims` with `DADOS` and `PAGTO`), a
+  subset of the real fields. Each institution has one authorisation server: `Issuer` (its realm),
+  `OpenIDDiscoveryDocument`, `PayloadSigningCertLocationUri` (the realm's JWKS),
+  `SupportsDCR: false`, and `ApiResources` for `consents` 3.3.1, `accounts` 2.4.2,
+  `payments-consents` and `payments-pix` 5.0.0, each with its `ApiDiscoveryEndpoints`: one URL
+  per path of the pinned specification at the institution's gateway door to its proxy (port
+  8443), 15 in all. The receiver is listed too, with no authorisation server.
+- `GET /<organisationId>/application.jwks`: the organisation's public signing keys, as the real
+  keystore serves them.
+
+It lists the institutions deployed (`INSTITUTIONS=ci`: `alfa` and `beta`; `all`: the three).
+No software statements and no dynamic client registration: the walk's client is made in each
+realm beforehand.
+
+## Running it
+
+```bash
+make institutions-deploy                  # Keycloak and the first institution, then the others and the Directory
+make institutions-apply INSTITUTIONS=all  # the others and the Directory only (CI's step), every institution
+make institutions-smoke                   # through the Directory: each keystore, realm and gateway
+```
+
+`make institutions-smoke` reads the Directory in the first proxy's pod and checks, for each
+institution listed, its keystore, its realm's discovery document (the issuer it lists) and its
+gateway answering an Accounts call through its proxy and transmitter (401 without a token, or
+any JSON answer below 500 when the proxy drew a defect on it). In CI the platform job deploys
+`alfa` and `beta`: about 10 seconds more after the authorisation server (measured in kind).
