@@ -16,7 +16,7 @@ RUN pip install --no-cache-dir --constraint /tmp/constraints.txt \
 ENV OFAR_ROOT=/opt/ofar PYTHONPATH=/opt/ofar/lib
 COPY orchestration/src/ofar_ops/ /opt/ofar/lib/ofar_ops/
 COPY orchestration/dags/ /opt/airflow/dags/
-COPY infra/institutions.json /opt/ofar/infra/institutions.json
+COPY infra/institutions.json infra/campaigns.json /opt/ofar/infra/
 COPY infra/k8s/validator.yaml infra/k8s/limits-k6.yaml /opt/ofar/infra/k8s/
 COPY infra/k6/limits.js /opt/ofar/infra/k6/limits.js
 COPY scripts/validator_smoke.py scripts/telemetry_smoke.py scripts/limits_smoke.py /opt/ofar/scripts/

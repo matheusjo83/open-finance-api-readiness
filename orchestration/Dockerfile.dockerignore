@@ -4,6 +4,7 @@
 !orchestration/src/ofar_ops/
 !orchestration/dags/
 !infra/institutions.json
+!infra/campaigns.json
 !infra/k8s/validator.yaml
 !infra/k8s/limits-k6.yaml
 !infra/k6/limits.js

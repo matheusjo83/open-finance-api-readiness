@@ -176,13 +176,14 @@ each depends on and the questions its design must answer. Suggested order: 22 to
     certificates stay out.
   - Questions: one Keycloak with a realm per institution, or one Keycloak each; how far the
     Directory stand-in goes (dynamic client registration with a software statement or not).
-- [ ] **23. Orchestration (Airflow)**: the pipeline as DAGs instead of a sequence of Make targets.
-  - Scope: the steps (deploy, walk, business rules, report; history, operational job; limits;
-    the campaigns) as Airflow DAGs in the cluster, launching the SparkApplications, with retries,
-    per-run parameters and the campaigns' runs as backfills. Make stays for development.
-  - Questions: whether CI runs the DAGs or keeps Make (its time); the Spark Operator's own
-    sensor or a pod operator; Airflow's metadata in the CloudNativePG Postgres already there.
-  - On the way: the retry `make proxy-smoke` needs after a rollout (above).
+- [x] **23. Orchestration (Airflow)** (v4.1.0): the pipeline as DAGs instead of a sequence of
+  Make targets ([orchestration.md](orchestration.md)). Designed on 2026-12-02: the official chart
+  with the LocalExecutor, native operators plus `ofar_ops`, CI through one DAG, the campaigns as
+  DAGs; two PRs. PR 1 (decision 69): Airflow in the cluster, `ofar_ops`, the single-run DAGs and
+  `ci_pipeline`, CI's platform job through `make pipeline` (808 → 793 s). PR 2 (70): the campaign
+  DAGs, presets in `infra/campaigns.json`, the bash campaign scripts gone; an equivalence campaign
+  of the three institutions (8 seeds) with the reference's volume and figures. Campaigns vary the
+  seed, not a date: no backfills. The proxy-smoke retry was done in item 17.
 - [ ] **24. Scale benchmark**: what the jobs cost at a real receiver's volume.
   - Scope: the 90-day history at full volume (about 57 million reports), the walk with thousands
     of customers and companies, and the business rules and the report over them; time, memory

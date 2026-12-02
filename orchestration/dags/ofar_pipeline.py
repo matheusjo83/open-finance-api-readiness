@@ -9,12 +9,19 @@ detection_report    the detection report over runs, gated (make report-smoke RUN
 operational         a history and the operational job over it, gated (make history operational-smoke)
 limits              a limits run, its check and the limits job, gated (make limits limits-smoke limits-report)
 
+campaign            a detection campaign (decision 70): a validation_run per seed with a preset's
+                    rates, one detection report over all, CI's settings put back (make campaign,
+                    focused-campaign, payments-campaign, status-campaign, institutions-campaign)
+operational_campaign  an operational run per seed, one detection report over all, gated
+limits_campaign     a limits run per seed, one detection report over all, gated
+
 On demand only (no schedule). The tasks call ofar_ops, the code make runs too, and the
 SparkApplications of the repository; the Spark jobs go one at a time (the `spark` pool), the
 other steps beside them. Two of these DAGs must not run at once: they share the proxies and the
 transmitters (max_active_runs only holds within a DAG).
 """
 
+import json
 from datetime import datetime
 
 from airflow.sdk import DAG, Param
@@ -37,8 +44,17 @@ with DAG("ci_pipeline", description="CI's validation pipeline, from the walk to 
     # Independent of the walk: its Spark jobs wait for the pool only.
     p.operational_group()
 
-with DAG("validation_run", description="A validation run, its checks and the business rules", **COMMON):
-    p.walk_group(checks=True)
+with DAG(
+    "validation_run",
+    description="A validation run, its checks and the business rules",
+    params={
+        "seed": Param(None, type=["null", "integer"], description="the proxy's defect seed (none: as it is)"),
+        "run_id": Param("", type="string", description="the run id, with a seed"),
+        "rates": Param(None, type=["null", "object"], description="the proxy's defect rates (none: its defaults)"),
+    },
+    **COMMON,
+):
+    p.walk_group(checks=True, configure=True)
 
 with DAG(
     "detection_report",
@@ -58,15 +74,72 @@ with DAG(
         "seed": Param(1, type="integer", minimum=1),
         "minutes": Param(30, type="integer", minimum=1),
         "per_minute": Param(3, type="integer", minimum=1),
+        "report": Param("", type="string", description="the report's name (default: history-s<seed>)"),
+        "report_runs": Param("", type="string", description="the report's runs (default: this one)"),
     },
     **COMMON,
 ):
-    p.operational_group("{{ params.seed }}", "{{ params.minutes }}", "{{ params.per_minute }}")
+    p.operational_group(
+        "{{ params.seed }}", "{{ params.minutes }}", "{{ params.per_minute }}",
+        report="{{ params.report or 'history-s' ~ params.seed }}", report_runs="{{ params.report_runs }}",
+    )
 
 with DAG(
     "limits",
     description="A limits run, its check and the limits job, gated",
-    params={"seed": Param(42, type="integer", minimum=1)},
+    params={
+        "seed": Param(42, type="integer", minimum=1),
+        "run_id": Param("", type="string", description="the run id (default: from the seed and the time)"),
+        "report": Param("", type="string", description="the report's name (default: the run id)"),
+        "report_runs": Param("", type="string", description="the report's runs (default: this one)"),
+    },
     **COMMON,
 ):
-    p.limits_group("{{ params.seed }}")
+    p.limits_group(
+        "{{ params.seed }}", "{{ params.run_id }}",
+        report="{{ params.report or ti.xcom_pull(task_ids='limits.load') }}", report_runs="{{ params.report_runs }}",
+    )
+
+# Campaigns (decision 70): hours long, so no timeout of their own; make follows them.
+PRESETS = list(json.loads((p.ROOT / "infra/campaigns.json").read_text())["presets"])
+SEEDS = Param(3, type="integer", minimum=1, description="defect seeds 1..seeds, a run each")
+NAME = Param(type="string", minLength=1, pattern="^[a-z0-9][a-z0-9-]*$", description="the report's name")
+
+with DAG(
+    "campaign",
+    description="A detection campaign: a validation run per seed, one report over all",
+    params={
+        "seeds": SEEDS,
+        "customers": Param(50, type="integer", minimum=1),
+        "companies": Param(15, type="integer", minimum=0),
+        "preset": Param("reference", enum=PRESETS, description="the rates (infra/campaigns.json)"),
+        "rates": Param(None, type=["null", "object"], description="rates instead of the preset's"),
+        "name": NAME,
+    },
+    **COMMON,
+):
+    p.campaign_tasks()
+
+with DAG(
+    "operational_campaign",
+    description="An operational campaign: a history per seed at the CI volume, one report over all, gated",
+    params={"seeds": SEEDS, "name": NAME},
+    **COMMON,
+):
+    p.seeded_campaign_tasks(
+        "operational", lambda params, seed, dag_run: (f"history-s{seed}-90d-30x3", {"seed": seed}),
+    )
+
+with DAG(
+    "limits_campaign",
+    description="A limits campaign: a limits run per seed, one report over all, gated",
+    params={"seeds": SEEDS, "name": NAME},
+    **COMMON,
+):
+    # A run id of its own per run (the time in it): a campaign run again under the same name does
+    # not write over the parts of an earlier one.
+    def limits_conf(params, seed, dag_run):
+        run_id = f"limits-s{seed}-{params['name']}-{dag_run.run_after:%H%M%S}"
+        return run_id, {"seed": seed, "run_id": run_id}
+
+    p.seeded_campaign_tasks("limits", limits_conf)

@@ -98,3 +98,53 @@ def smoke(cluster: Cluster, root: Path, name: str, deployment: str = "proxy") ->
     """One of the in-cluster checks (scripts/<name>_smoke.py) run in a pod of the deployment, as
     make's *-smoke targets do."""
     cluster.run_script(NS, deployment, root / f"scripts/{name}_smoke.py")
+
+
+# Detection campaigns (decision 70): what scripts/campaign.sh did around each walk.
+
+# The settings CI's walk runs with, put back after a campaign: the proxy's defect seed and rates
+# (its defaults: DEFECT_RATES empty) and the first transmitter's size.
+DEFAULT_SEED, DEFAULT_CUSTOMERS, DEFAULT_COMPANIES = 218, 5, 3
+
+
+def preset_rates(root: Path, preset: str) -> dict | None:
+    """The rates of a kind of campaign (infra/campaigns.json): None, the proxy's defaults."""
+    presets = json.loads((root / "infra/campaigns.json").read_text())["presets"]
+    if preset not in presets:
+        raise ValueError(f"no campaign preset {preset!r}: one of {', '.join(presets)}")
+    return presets[preset]["rates"]
+
+
+def size_transmitter(cluster: Cluster, customers: int, companies: int) -> None:
+    """The first institution's transmitter with that many customers and companies, rolled out."""
+    cluster.set_env(NS, "transmitter", {
+        "TRANSMITTER_CUSTOMERS": str(customers), "TRANSMITTER_COMPANIES": str(companies),
+    })
+    cluster.rollout_status(NS, "transmitter")
+
+
+def configure_run(cluster: Cluster, root: Path, seed: int, run_id: str, rates: dict | None) -> None:
+    """The proxies set for one run of a campaign: the first with the seed, the run id and the
+    rates; every other deployed institution's with a seed of its own, the seed plus 1000 times its
+    place in infra/institutions.json (its rates are its profile's). The walk (validate) then puts
+    their run ids on the first's."""
+    cluster.set_env(NS, "proxy", {
+        "DEFECT_SEED": str(seed), "RUN_ID": run_id, "DEFECT_RATES": json.dumps(rates) if rates else "",
+    })
+    entries = json.loads((root / "infra/institutions.json").read_text())["institutions"]
+    others = [f"proxy-{e['slug']}" for e in entries[1:]]
+    for place, deployment in enumerate(others, 1):
+        if cluster.exists(NS, deployment):
+            cluster.set_env(NS, deployment, {"DEFECT_SEED": str(seed + 1000 * place)})
+    for deployment in ["proxy", *others]:
+        if cluster.exists(NS, deployment):
+            cluster.rollout_status(NS, deployment)
+    cluster.say(f"run {run_id}: seed {seed}, rates {'default' if not rates else len(rates)}")
+
+
+def restore_defaults(cluster: Cluster) -> None:
+    """After a campaign, even a failed one: CI's walk settings back (seed, no run id: a generated
+    one; default rates; the transmitter's size)."""
+    cluster.set_env(NS, "proxy", {"DEFECT_SEED": str(DEFAULT_SEED), "RUN_ID": None, "DEFECT_RATES": ""})
+    size_transmitter(cluster, DEFAULT_CUSTOMERS, DEFAULT_COMPANIES)
+    cluster.rollout_status(NS, "proxy")

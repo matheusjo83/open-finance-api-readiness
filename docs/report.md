@@ -78,23 +78,25 @@ make campaign SEEDS=3 CUSTOMERS=50 REPORT_NAME=reference-YYYYMMDD
 make focused-campaign SEEDS=3 CUSTOMERS=50 REPORT_NAME=focused-YYYYMMDD
 ```
 
-For each defect seed 1..SEEDS, `make campaign` (`scripts/campaign.sh`):
+`make campaign` runs the `campaign` DAG in Airflow ([orchestration.md](orchestration.md),
+decision 70). It sizes the transmitter with CUSTOMERS customers. Then, for each defect seed
+1..SEEDS, one after the other, it triggers a `validation_run`, which:
 
-1. restarts the proxy with that seed and the run id `<name>-seed<k>`, and the transmitter with
-   CUSTOMERS customers;
-2. runs the validator and the business-rules job;
-3. ends with one report over all the runs.
+1. sets the proxy to that seed and the run id `<name>-seed<k>`;
+2. runs the validator, its checks and the business-rules job.
 
-At the end it restores the defaults (seed 218, 5 customers, default rates). With 50 customers, a
-run has about 3,400 exchanges.
+The campaign ends with one report over all the runs. Then it restores the defaults (seed 218,
+5 customers, default rates), even when a step failed. With 50 customers, a run has about 3,400
+exchanges. The kinds of campaign below differ in their rates only, which are presets in
+`infra/campaigns.json`; `RATES='{...}'` replaces a preset's rates.
 
 `make status-campaign` runs the same steps with every response class off and the payment status
-classes on (`STATUS_RATES`, decision 62): 0.25 for `reason-missing`, `invalid-reason-code` and
+classes on (preset `status`, decision 62): 0.25 for `reason-missing`, `invalid-reason-code` and
 `schd-missing`, whose payments are few (a walk has one `RJCT`, one `SCHD` then `CANC` and one
 `SCHD` left so, whatever its customers), 0.05 for the other five. Its figures are in
 [status-report.md](status-report.md), apart from the reference ones like the focused campaign's.
 
-`make focused-campaign` runs the same steps with other rates for every run (`FOCUSED_RATES`,
+`make focused-campaign` runs the same steps with other rates for every run (preset `focused`,
 the proxy's `DEFECT_RATES`): the contract classes off, and the business classes boosted
 (`inconsistent-balance` 0.3, `broken-pagination` 0.25, `consent-not-enforced` 0.1,
 `transaction-outside-window` 0.05, `broken-extension-history` 0.15, `extension-not-reflected`
