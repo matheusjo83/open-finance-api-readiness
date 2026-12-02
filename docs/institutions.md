@@ -91,6 +91,16 @@ already per institution: `serverOrgId` is in the PCM's pairing and in the key of
 `make telemetry-smoke`. The generated 90-day history keeps one institution (one synthetic
 organisation); a history of several is left out.
 
+## The reference campaign
+
+`make institutions-campaign SEEDS=8 REPORT_NAME=<name>` (decision 68) deploys the three
+institutions, lists them in the Directory, and runs `scripts/campaign.sh` with the CI's walk: a
+run per defect seed, a walk per institution in each, one report over all; the other
+institutions' defect seeds are the run's plus 1000 times their place. CI's two institutions are
+put back at the end. The reference of 2026-12-02 (8 seeds, 32 minutes, 13,864 exchanges, 242
+payments): precision 100 % in every layer and every institution, conditional recall 100 % in
+every class, `beta` with nothing flagged in any run ([institutions-report.md](institutions-report.md)).
+
 ## Running it
 
 ```bash

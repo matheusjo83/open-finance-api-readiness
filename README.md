@@ -75,6 +75,11 @@ boosted, measures each business rule on 11 to 499 cases: precision and condition
 at 100 % ([docs/focused-report.md](docs/focused-report.md)). Its mix is artificial, so it
 complements the reference figures above and does not replace them.
 
+Against three institutions found through a stand-in of the Directory (v4.0.0), a clean one, one at
+the default rates and one with the business defects boosted, eight runs of the CI's walk (13,864
+exchanges, 242 payments) kept precision at 100 % in every layer and every institution, with
+nothing flagged at the clean one ([docs/institutions-report.md](docs/institutions-report.md)).
+
 The payment status reports (the holder's reports to the PCM's Payment Status API, v3.1.0) are
 measured per payment by a campaign of their own: twenty seeds, 180 payments, the eight classes
 boosted where their payments are few. The reporting layer flagged 61 payments, all defective,
@@ -234,15 +239,17 @@ for the verdicts and the detection report.
 
 ## Several institutions
 
-The receiver is being taken from one transmitter to several (backlog item 22, v4.0.0, in
-progress). `infra/institutions.json` lists them: `alfa`, the transmitter of v3, `beta`, a clean
+The receiver walks several transmitters (backlog item 22, v4.0.0). `infra/institutions.json` lists them: `alfa`, the transmitter of v3, `beta`, a clean
 one, both in CI, and `gama`, with boosted business defects, for the campaign. Each has its own
 keys, realm in the one Keycloak, transmitter, defect proxy and mTLS gateway, and a stand-in of the
-Open Finance Brasil Directory lists them in the shape of the real participants listing.
+Open Finance Brasil Directory lists them in the shape of the real participants listing. The walk
+reads that listing and walks every institution in one run, and the detection report measures each
+one apart, with a gate that wants nothing flagged at the clean one.
 
 ```bash
 make institutions-deploy   # the other institutions and the Directory (INSTITUTIONS=ci or all)
 make institutions-smoke    # each institution through the Directory
+make institutions-campaign SEEDS=8 REPORT_NAME=x  # the three, a run per seed, one report
 ```
 
 See [docs/institutions.md](docs/institutions.md).
