@@ -33,7 +33,7 @@ platform job, for the walk), the suite in `infra/k8s/security.yaml`.
 |---|---|---|
 | `keycloak` | The authorisation server: realm `ofb`, HTTPS only, the client certificate requested, H2 in the pod (the realm is imported at every start) | `quay.io/keycloak/keycloak:26.8.2` by digest (Apache-2.0) |
 | `conformance` | The OpenID conformance suite's server in dev mode (no login), behind an nginx TLS front as in its own docker-compose.yml | `registry.gitlab.com/openid/conformance-suite:release-v5.3.5` and its nginx, by digest (MIT) |
-| `conformance-mongo` | The suite's database | `mongo:6.0.13` by digest |
+| `conformance-mongo` | The suite's database | `mongo:6.0.13`, its linux/amd64 image by digest, loaded into the node (decision 64) |
 | `gateway` | The transmitter's mTLS gateway: TLS as v2.2.0 6.4, the client certificate verified against our CA and forwarded (`infra/security/gateway.conf`); only `/open-banking/`. Two doors: port 443 to the transmitter (the suite), port 8443 through the defect proxy (the walk) | the suite's nginx image |
 | `transmitter` (namespace `ofb`) | The resource server ([below](#the-transmitter-as-resource-server)); its credentials for Keycloak in the Secret `transmitter-security` | `ofar/transmitter:local` |
 | Job `conformance-run` | The suite's own `scripts/run-test-plan.py`, headless, then every module's outcome from the suite's API | `ofar/security-tools:local`; the three scripts by commit `246b2c1` and SHA-256 |

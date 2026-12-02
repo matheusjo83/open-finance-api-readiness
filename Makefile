@@ -86,6 +86,11 @@ SPECTRAL_IMAGE := stoplight/spectral:6.17.0@sha256:c8ffae6ee561b70e80402f1ea669e
 SPECTRAL := docker run --rm -v $(CURDIR)/specs:/specs:ro -w /specs $(SPECTRAL_IMAGE)
 
 HELM_INSTALL := helm upgrade --install --wait --timeout 5m
+# The Docker Hub images the cluster runs (infra/kind/images.mk), loaded into the node from
+# .cache/images (scripts/load-image.sh, decision 64).
+include infra/kind/images.mk
+IMAGES_CACHE := .cache/images
+load_image = scripts/load-image.sh $(CLUSTER) $(1) $(2) $(IMAGES_CACHE)
 
 .PHONY: tools charts specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
@@ -222,6 +227,7 @@ platform: cluster charts
 	  kubectl apply -f infra/k8s/catalog-db.yaml && break; \
 	  [ $$i -lt 12 ] || exit 1; echo "CNPG webhook not reachable yet ($$i/12), retrying in 5s"; sleep 5; \
 	done
+	$(call load_image,$(SEAWEEDFS_IMAGE),$(SEAWEEDFS_DIGEST))
 	$(HELM_INSTALL) seaweedfs $(SEAWEEDFS_CHART) -n storage -f infra/helm/seaweedfs.yaml
 	$(HELM_INSTALL) spark-operator $(SPARK_OPERATOR_CHART) -n spark-operator --create-namespace \
 	  -f infra/helm/spark-operator.yaml
@@ -324,6 +330,7 @@ security-deploy: auth-deploy
 	$(call security_object,secret generic conformance-plan --from-file=plan.json=$(SECURITY_DIR)/plan.json \
 	  --from-file=plan-payments.json=$(SECURITY_DIR)/plan-payments.json)
 	$(call security_object,configmap conformance-nginx --from-file=nginx.conf=infra/security/conformance-nginx.conf)
+	$(call load_image,$(MONGO_IMAGE),$(MONGO_DIGEST))
 	sed "s|ofar/config-id: .*|ofar/config-id: \"$(config_id)\"|" infra/k8s/security.yaml | kubectl apply -f -
 	for d in conformance conformance-mongo; do kubectl -n security rollout status deployment/$$d --timeout=6m; done
 
@@ -481,6 +488,7 @@ _operational:
 # transmitter, the k6 Job through the proxy and the upload of its client log.
 LIMITS_SEED ?= 42
 limits: validator-image
+	$(call load_image,$(K6_IMAGE),$(K6_DIGEST))
 	scripts/limits-run.sh "$(LIMITS_SEED)"
 
 # Checks the last limits run: a label per request, the bursts in one minute, the clean cases at
