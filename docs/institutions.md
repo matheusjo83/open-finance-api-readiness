@@ -74,7 +74,7 @@ institution (decision 66):
   the stand-in's own field `OfarStandIn` (not the real Directory's).
 
 One run, a walk per institution (each with its `walk_id`). The run id is the first proxy's:
-`make validate` (`scripts/align-institutions.sh`) restarts every institution's transmitter and
+`make validate` (`ofar_ops validate`, decision 69) restarts every institution's transmitter and
 gives the other proxies that run id when theirs differs; the walk stops if a proxy writes to
 another run. Every exchange, contract result and label carries the institution's organisation
 (`server_org_id`), and the PCM reports carry it as `serverOrgId`. Without `DIRECTORY`, the walk

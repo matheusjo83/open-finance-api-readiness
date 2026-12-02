@@ -1,0 +1,34 @@
+[project]
+name = "ofar-orchestration"
+version = "0.1.0"
+description = "The pipeline's orchestration: Airflow DAGs and ofar_ops, the cluster operations they and make share"
+# The Airflow image's Python (apache/airflow:slim-3.4.0-python3.12).
+requires-python = ">=3.12,<3.13"
+# ofar_ops alone: what make runs from the host (uv run --no-dev).
+dependencies = [
+    "kubernetes",
+    "pyyaml",
+]
+
+[dependency-groups]
+# The DAGs' tests: Airflow and the provider at the image's versions (orchestration/Dockerfile).
+dev = [
+    "apache-airflow==3.4.0",
+    "apache-airflow-providers-cncf-kubernetes==10.25.0",
+    "pytest",
+]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[tool.uv]
+# Only versions published at least two weeks before the lock was last resolved.
+exclude-newer = "2026-11-18T00:00:00Z"
+
+[tool.uv.build-backend]
+module-name = "ofar_ops"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

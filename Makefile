@@ -22,6 +22,9 @@ TRANSMITTER_IMAGE := ofar/transmitter:local
 PROXY_IMAGE := ofar/defect-proxy:local
 VALIDATOR_IMAGE := ofar/contract-validator:local
 SECURITY_IMAGE := ofar/security-tools:local
+AIRFLOW_IMAGE := ofar/airflow:local
+# ofar_ops from the host, through the kubeconfig (decision 69): the steps the DAGs run too.
+OPS := cd orchestration && OFAR_ROOT=$(CURDIR) uv run --locked --no-dev python -m ofar_ops
 
 KIND_VERSION := v0.33.0
 KIND_SHA256 := aee6151561422756b764a4ae28e7f44cda5af5a9eead3cc9985112b1de8d8e0d
@@ -45,6 +48,14 @@ CHARTS := .cache/charts
 CNPG_CHART := $(CHARTS)/cloudnative-pg-$(CNPG_CHART_VERSION).tgz
 SEAWEEDFS_CHART := $(CHARTS)/seaweedfs-$(SEAWEEDFS_CHART_VERSION).tgz
 SPARK_OPERATOR_CHART := $(CHARTS)/spark-operator-$(SPARK_OPERATOR_CHART_VERSION).tgz
+# Apache Airflow's chart and the constraints of Airflow 3.4.0 for Python 3.12 (the providers of
+# orchestration/Dockerfile), the latter by the commit of the tag constraints-3.4.0 (decision 69).
+AIRFLOW_CHART_VERSION := 1.22.0
+AIRFLOW_CHART_SHA256 := 1f7d1dfe3d58e2c54899950aba907a43625a18c8b6fb3c54760c21592129a5b6
+AIRFLOW_CHART := $(CHARTS)/airflow-$(AIRFLOW_CHART_VERSION).tgz
+AIRFLOW_CONSTRAINTS_URL := https://raw.githubusercontent.com/apache/airflow/65a8f021e9a2e07784f4589f0c8919b6bc69a6b4/constraints-3.12.txt
+AIRFLOW_CONSTRAINTS_SHA256 := 3cecb4fe4a11d69bd772aef18434825bbed9b344703302ca0a55d50e30a33eda
+AIRFLOW_CONSTRAINTS := .cache/airflow/constraints.txt
 
 # Official Open Finance Brasil specifications, pinned by commit and SHA-256. Downloaded, not
 # vendored: the upstream repository declares no license.
@@ -95,7 +106,7 @@ load_image = scripts/load-image.sh $(CLUSTER) $(1) $(2) $(IMAGES_CACHE)
 .PHONY: tools charts specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
   institutions-apply institutions-deploy institutions-smoke institutions-campaign \
-  security-test security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
+  security-test orchestration-test airflow-image airflow-deploy airflow-ui pipeline security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
   validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign payments-campaign status-campaign reports \
   up smoke diagnose down
 
@@ -149,7 +160,10 @@ $(SEAWEEDFS_CHART): | $(BIN)/helm
 $(SPARK_OPERATOR_CHART): | $(BIN)/helm
 	$(call fetch_chart,spark-operator,https://kubeflow.github.io/spark-operator,$(SPARK_OPERATOR_CHART_VERSION),$(SPARK_OPERATOR_CHART_SHA256))
 
-charts: $(CNPG_CHART) $(SEAWEEDFS_CHART) $(SPARK_OPERATOR_CHART)
+$(AIRFLOW_CHART): | $(BIN)/helm
+	$(call fetch_chart,airflow,https://airflow.apache.org,$(AIRFLOW_CHART_VERSION),$(AIRFLOW_CHART_SHA256))
+
+charts: $(CNPG_CHART) $(SEAWEEDFS_CHART) $(SPARK_OPERATOR_CHART) $(AIRFLOW_CHART)
 
 define fetch_spec
 mkdir -p $(@D)
@@ -171,6 +185,9 @@ specs/upstream/payments-$(PAYMENTS_VERSION).yml: Makefile
 
 $(PCM_SPEC): Makefile
 	$(call fetch_spec,$(PCM_URL),$(PCM_SHA256))
+
+$(AIRFLOW_CONSTRAINTS): Makefile
+	$(call fetch_spec,$(AIRFLOW_CONSTRAINTS_URL),$(AIRFLOW_CONSTRAINTS_SHA256))
 
 # Lints the pinned specs (fails on errors, prints warnings), then checks that every ofb-* rule
 # fires on a fixture built to break it.
@@ -211,6 +228,11 @@ validator-test: $(BIN)/uv specs
 # The security tools: the PKI, the realm against FAPI-BR v2.2.0, the suite's plan configuration.
 security-test: $(BIN)/uv specs
 	cd services/security && uv run --locked pytest
+
+# The DAGs (they load, their order, the Spark jobs' arguments and pool) and ofar_ops without a
+# cluster (decision 69).
+orchestration-test: $(BIN)/uv
+	cd orchestration && uv run --locked pytest
 
 cluster: tools
 	kind get clusters | grep -qx $(CLUSTER) || kind create cluster --config infra/kind/cluster.yaml
@@ -438,12 +460,9 @@ validator-image: cluster specs
 # One validation run through the gateway and the proxy, as a Job: results and exchanges in
 # SeaweedFS. The walk is the same receiver (its certificate) in every run, so the transmitter
 # starts afresh first: its monthly limits count per receiver (decision 50). Needs auth-deploy.
-validate: validator-image
-	kubectl -n ofb delete job contract-validator --ignore-not-found --wait
-	@# Fresh transmitters, every institution's proxy on the walk's run (decision 66).
-	scripts/align-institutions.sh
-	kubectl apply -f infra/k8s/validator.yaml
-	scripts/wait-job.sh ofb contract-validator 900
+validate: validator-image $(BIN)/uv
+	@# Fresh transmitters, every institution's proxy on the walk's run (decision 66), then the Job.
+	$(OPS) validate
 
 # Joins the last run's results with the proxy's labels: the contract layer must be exact.
 validator-smoke:
@@ -515,12 +534,13 @@ operational-campaign:
 _operational:
 	$(call spark_app,operational,jobs/operational/sparkapp.yaml,-e 's|"RUN_ID"|"$(RUN_ID)"|' -e 's|arguments: \[|arguments: [$(OPERATIONAL_ARGS)|')
 
-# One run of the limits layer (scripts/limits-run.sh): the limits proxy with LIMITS_SEED, a fresh
+# One run of the limits layer (ofar_ops limits-run): the limits proxy with LIMITS_SEED (and
+# LIMITS_RUN_ID, if given), a fresh
 # transmitter, the k6 Job through the proxy and the upload of its client log.
 LIMITS_SEED ?= 42
-limits: validator-image
+limits: validator-image $(BIN)/uv
 	$(call load_image,$(K6_IMAGE),$(K6_DIGEST))
-	scripts/limits-run.sh "$(LIMITS_SEED)"
+	$(OPS) limits-run "$(LIMITS_SEED)" $(LIMITS_RUN_ID)
 
 # Checks the last limits run: a label per request, the bursts in one minute, the clean cases at
 # the minimums exactly (scripts/limits_smoke.py).
@@ -589,7 +609,36 @@ status-campaign:
 institutions-campaign:
 	scripts/institutions-campaign.sh "$(SEEDS)" "$(or $(REPORT_NAME),institutions-$$(date -u +%Y%m%d))"
 
-up: platform image transmitter-deploy proxy-deploy auth-deploy institutions-apply
+# Airflow in the cluster (decision 69): our image (the providers, the DAGs, ofar_ops), its
+# database in the catalog's Postgres, what its tasks may do (infra/k8s/airflow.yaml), the chart,
+# and the pool that runs the Spark jobs one at a time.
+airflow-image: cluster $(AIRFLOW_CONSTRAINTS)
+	docker build -f orchestration/Dockerfile -t $(AIRFLOW_IMAGE) .
+	$(KIND_LOAD) $(AIRFLOW_IMAGE)
+
+airflow-deploy: airflow-image charts
+	kubectl apply -f infra/k8s/dev-credentials.yaml -f infra/k8s/catalog-db.yaml -f infra/k8s/airflow.yaml
+	kubectl -n storage wait database.postgresql.cnpg.io/airflow --for=jsonpath='{.status.applied}'=true --timeout=2m
+	@# The migration Job (no helm hook: helm --wait would wait for pods waiting on it) is created
+	@# anew each time, its template being immutable; `airflow db migrate` is idempotent.
+	kubectl -n airflow delete job airflow-run-airflow-migrations --ignore-not-found --wait
+	$(HELM_INSTALL) airflow $(AIRFLOW_CHART) -n airflow -f infra/helm/airflow.yaml \
+	  --set-string "airflowPodAnnotations.ofar/image-id=$$(docker image inspect -f '{{.Id}}' $(AIRFLOW_IMAGE))"
+	kubectl -n airflow exec airflow-scheduler-0 -c scheduler -- \
+	  airflow pools set spark 1 "The Spark jobs, one at a time (kind, the CI runner)" >/dev/null
+
+# Airflow's UI at http://localhost:8081 (no login: local only), until interrupted.
+airflow-ui:
+	kubectl -n airflow port-forward svc/airflow-api-server 8081:8080
+
+# CI's pipeline from the walk to the limits job as one DAG run (ci_pipeline), followed until it
+# ends: a line per task, the table of durations, the failed tasks' logs (ofar_ops dag-run). The
+# images its Jobs run are made first (the DAG builds none): the validator's, and k6 in the node.
+pipeline: validator-image $(BIN)/uv
+	$(call load_image,$(K6_IMAGE),$(K6_DIGEST))
+	$(OPS) dag-run ci_pipeline
+
+up: platform image transmitter-deploy proxy-deploy auth-deploy institutions-apply airflow-deploy
 
 # Writes an Iceberg table to SeaweedFS through the Postgres catalog and reads it back.
 smoke:

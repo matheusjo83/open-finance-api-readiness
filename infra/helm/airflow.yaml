@@ -1,0 +1,80 @@
+# Apache Airflow (chart 1.22.0, Airflow 3.4.0; decision 69): the pipeline's orchestration. The
+# LocalExecutor runs the tasks in the scheduler's pod; no triggerer (no deferrable task), no
+# Celery, Redis, StatsD or PgBouncer. The image is ours (make airflow-image: the providers, the
+# DAGs, ofar_ops), loaded into kind. The metadata lives in the catalog's Postgres
+# (infra/k8s/airflow.yaml), the keys in infra/k8s/dev-credentials.yaml. Local only: no login.
+executor: LocalExecutor
+airflowVersion: "3.4.0"
+images:
+  airflow:
+    repository: ofar/airflow
+    tag: local
+    pullPolicy: Never
+
+postgresql:
+  enabled: false
+redis:
+  enabled: false
+statsd:
+  enabled: false
+pgbouncer:
+  enabled: false
+triggerer:
+  enabled: false
+createUserJob:
+  enabled: false
+# helm --wait would wait for pods that wait for the migration a post-install hook runs.
+migrateDatabaseJob:
+  useHelmHooks: false
+  applyCustomEnv: false
+
+data:
+  metadataSecretName: airflow-metadata
+fernetKeySecretName: airflow-keys
+apiSecretKeySecretName: airflow-keys
+jwtSecretName: airflow-keys
+
+config:
+  core:
+    auth_manager: airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager
+    simple_auth_manager_all_admins: "True"
+    dags_are_paused_at_creation: "False"
+    load_examples: "False"
+    # The tasks at once in the scheduler's pod: most only wait (a Job, a SparkApplication).
+    parallelism: 6
+  dag_processor:
+    # The DAGs are in the image: no need to look for new files often.
+    refresh_interval: 300
+
+env:
+  # The tasks' Kubernetes connection: the scheduler's service account.
+  - name: AIRFLOW_CONN_KUBERNETES_DEFAULT
+    value: '{"conn_type": "kubernetes", "extra": {"in_cluster": true}}'
+
+scheduler:
+  replicas: 1
+  resources:
+    requests: { cpu: 200m, memory: 768Mi }
+    limits: { memory: 2Gi }
+  logGroomerSidecar:
+    enabled: false
+apiServer:
+  resources:
+    requests: { cpu: 100m, memory: 384Mi }
+    limits: { memory: 1Gi }
+dagProcessor:
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 768Mi }
+  logGroomerSidecar:
+    enabled: false
+# The scheduler's task logs (a StatefulSet's volume, kind's local-path): small.
+workers:
+  celery:
+    persistence:
+      size: 1Gi
+# Nothing of ours reads the Services as environment variables (the chart's default from 2.0).
+enableServiceLinks: false
+dags:
+  gitSync:
+    recommendedProbeSetting: true

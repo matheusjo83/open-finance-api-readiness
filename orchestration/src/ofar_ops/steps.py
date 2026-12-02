@@ -1,0 +1,100 @@
+"""The pipeline's steps that are not a Spark job: what scripts/align-institutions.sh and
+scripts/limits-run.sh did, and the validator's Job (decision 69). Airflow's tasks and make run
+these same functions; ROOT is the repository (on the host) or its copy in the Airflow image."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+from pathlib import Path
+
+from .cluster import Cluster
+
+NS = "ofb"
+
+
+def proxy_run_id(cluster: Cluster, deployment: str = "proxy") -> str:
+    """The run a proxy writes its labels to (make's PROXY_RUN_ID and LIMITS_RUN_ID)."""
+    return cluster.http_json(NS, deployment, "http://localhost:8080/_proxy/run")["run_id"]
+
+
+def deployed_institutions(cluster: Cluster, root: Path) -> list[str]:
+    """The suffixes of the institutions of infra/institutions.json with a transmitter in the
+    cluster: "" for the first (v3's names), "-<slug>" for the others (decision 65)."""
+    entries = json.loads((root / "infra/institutions.json").read_text())["institutions"]
+    suffixes = ["" if i == 0 else "-" + e["slug"] for i, e in enumerate(entries)]
+    return [s for s in suffixes if cluster.exists(NS, "transmitter" + s)]
+
+
+def align_institutions(cluster: Cluster, root: Path) -> str:
+    """Before a walk (decision 66): every deployed institution starts from a fresh transmitter, and
+    every institution's proxy writes its labels to the walk's run, the first proxy's (a campaign
+    sets it there), set on the others when theirs differs (which rolls them). Returns the run id."""
+    deployed = deployed_institutions(cluster, root)
+    for suffix in deployed:
+        cluster.restart(NS, "transmitter" + suffix)
+    cluster.rollout_status(NS, "proxy")
+    run_id = proxy_run_id(cluster)
+    for suffix in deployed:
+        if suffix and cluster.env(NS, "proxy" + suffix, "RUN_ID") != run_id:
+            cluster.set_env(NS, "proxy" + suffix, {"RUN_ID": run_id})
+    for suffix in deployed:
+        cluster.rollout_status(NS, "transmitter" + suffix)
+        cluster.rollout_status(NS, "proxy" + suffix)
+    cluster.say(f"run {run_id}: institutions {len(deployed)}")
+    return run_id
+
+
+def validate(cluster: Cluster, root: Path, timeout: float = 900) -> str:
+    """One validation run (make validate): the institutions aligned, then the validator's Job
+    through the gateways and the proxies. Returns the run id."""
+    cluster.delete_job(NS, "contract-validator")
+    run_id = align_institutions(cluster, root)
+    cluster.run_job(root / "infra/k8s/validator.yaml", timeout)
+    return run_id
+
+
+def wait_new_pods(cluster: Cluster, run_id: str, instance: str, timeout: float = 90) -> None:
+    """Right after a rollout a Service may still route to the old pod: waits until the limits
+    proxy's and the transmitter's Services answer from the new pods five times in a row."""
+    code = f"""
+import json, sys, time, urllib.request
+def get(url, key):
+    try:
+        with urllib.request.urlopen(url, timeout=5) as r:
+            return json.load(r)[key]
+    except Exception:
+        return None
+expected = {{("http://proxy-limits.ofb.svc/_proxy/run", "run_id"): {run_id!r},
+            ("http://transmitter.ofb.svc/healthz", "instance"): {instance!r}}}
+deadline, seen = time.monotonic() + {timeout}, 0
+while seen < 5:
+    seen = seen + 1 if all(get(url, key) == value for (url, key), value in expected.items()) else 0
+    if time.monotonic() > deadline:
+        sys.exit("the Services do not answer from the new pods after {timeout:.0f} s")
+    time.sleep(0.5)
+"""
+    cluster.exec(NS, "proxy-limits", ["python", "-c", code])
+
+
+def limits_run(cluster: Cluster, root: Path, seed: int, run_id: str | None = None, timeout: float = 600) -> str:
+    """One run of the limits layer (docs/limits.md): the limits proxy with the seed and a run id of
+    its own, a fresh transmitter (the load's origins are the same in every run, so both start
+    from zero counters), then the k6 Job and the upload of its log. Returns the run id."""
+    run_id = run_id or f"limits-s{seed}-{dt.datetime.now(dt.UTC):%Y%m%dT%H%M%SZ}"
+    cluster.set_env(NS, "proxy-limits", {"DEFECT_SEED": str(seed), "RUN_ID": run_id})
+    cluster.restart(NS, "transmitter")
+    cluster.rollout_status(NS, "transmitter")
+    cluster.rollout_status(NS, "proxy-limits")
+    instance = cluster.http_json(NS, "transmitter", "http://localhost:8080/healthz")["instance"]
+    wait_new_pods(cluster, run_id, instance)
+    cluster.apply_configmap(NS, "limits-k6", {"limits.js": (root / "infra/k6/limits.js").read_text()})
+    cluster.run_job(root / "infra/k8s/limits-k6.yaml", timeout)
+    cluster.say(f"limits run {run_id} (seed {seed})")
+    return run_id
+
+
+def smoke(cluster: Cluster, root: Path, name: str, deployment: str = "proxy") -> None:
+    """One of the in-cluster checks (scripts/<name>_smoke.py) run in a pod of the deployment, as
+    make's *-smoke targets do."""
+    cluster.run_script(NS, deployment, root / f"scripts/{name}_smoke.py")
