@@ -1,6 +1,12 @@
 # SeaweedFS (chart 4.54.0) in all-in-one mode: master, volume, filer and the S3 gateway
 # in one pod (service seaweedfs-all-in-one.storage.svc, S3 on port 8333). Data in emptyDir:
 # the local cluster is disposable, the tables are rebuilt by the jobs.
+# chrislusf/seaweedfs:4.54, the chart's, loaded into the node by make platform (its linux/amd64
+# image, pinned by digest in the Makefile: SEAWEEDFS_DIGEST, decision 64).
+global:
+  seaweedfs:
+    imagePullPolicy: Never
+
 master:
   enabled: false
 volume:

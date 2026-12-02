@@ -96,6 +96,14 @@ jobs:
             .cache/charts
           key: tools-${{ hashFiles('Makefile') }}
 
+      # The Docker Hub images the cluster runs (SeaweedFS, k6), pinned in infra/kind/images.mk:
+      # with a hit, no pod and no step pulls them from Docker Hub (decision 64).
+      - uses: actions/cache@v6
+        with:
+          path: .cache/images
+          key: images-platform-${{ hashFiles('infra/kind/images.mk') }}
+          restore-keys: images-platform-
+
       - name: Platform (kind, CloudNativePG, SeaweedFS, Spark Operator)
         run: make platform
 
@@ -179,6 +187,13 @@ jobs:
             ~/.cache/uv
             .cache/oidf
           key: security-${{ hashFiles('Makefile', 'services/security/uv.lock') }}
+
+      # The suite's database (mongo), pinned in infra/kind/images.mk (decision 64).
+      - uses: actions/cache@v6
+        with:
+          path: .cache/images
+          key: images-security-${{ hashFiles('infra/kind/images.mk') }}
+          restore-keys: images-security-
 
       - name: Cluster (kind)
         run: make cluster

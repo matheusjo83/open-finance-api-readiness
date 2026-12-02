@@ -18,8 +18,8 @@ load's origins are the same in every run, and the proxy's draw depends on the se
 until both Services answer from the new pods (the proxy's run id, the transmitter's instance in
 `/healthz`), then runs the Job `limits-k6` (`infra/k8s/limits-k6.yaml`):
 
-1. k6 2.3.0 (`grafana/k6` by digest, pulled from Docker Hub: kind cannot load the multi-platform
-   image from the local store) runs `infra/k6/limits.js` against `http://proxy-limits.ofb.svc`;
+1. k6 2.3.0 (`grafana/k6`, its linux/amd64 image by digest, loaded into the node by `make limits`
+   from `.cache/images`: no pull from Docker Hub, decision 64) runs `infra/k6/limits.js` against `http://proxy-limits.ofb.svc`;
 2. the validator's image uploads k6's log (`python -m contract_validator.limits_log`) to
    `s3://lakehouse/limits/client/run=<run_id>/` and flushes the proxy's labels of the same run.
 

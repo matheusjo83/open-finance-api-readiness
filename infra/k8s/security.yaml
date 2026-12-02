@@ -86,7 +86,10 @@ spec:
     spec:
       containers:
         - name: mongo
-          image: mongo:6.0.13@sha256:b415b12f638e2685d06c58ab7fb5943577c50fadec6d9340ef67d21aeac72070
+          # Loaded into the node by make security-deploy: its linux/amd64 image, pinned by digest
+          # in the Makefile (MONGO_DIGEST, decision 64).
+          image: mongo:6.0.13
+          imagePullPolicy: Never
           ports:
             - { name: mongo, containerPort: 27017 }
           readinessProbe:

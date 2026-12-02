@@ -26,9 +26,10 @@ spec:
           emptyDir: { sizeLimit: 256Mi }
       initContainers:
         - name: k6
-          # k6 2.3.0 (decision 40), pulled by digest from Docker Hub: kind cannot load this
-          # multi-platform image from the local store.
-          image: grafana/k6@sha256:2dd4756ec6e14e62778916e1eb850108e4b499304c02df56760fa0bdb0fba0b8
+          # k6 2.3.0 (decision 40), loaded into the node by make limits: its linux/amd64 image,
+          # pinned by digest in the Makefile (K6_DIGEST, decision 64).
+          image: grafana/k6:2.3.0
+          imagePullPolicy: Never
           args: ["run", "--quiet", "--no-color", "--log-format=json", "--log-output=file=/out/requests.log",
                  "-e", "BASE=http://proxy-limits.ofb.svc", "/scripts/limits.js"]
           volumeMounts:
