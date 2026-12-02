@@ -32,6 +32,9 @@ spec:
             - { name: TARGET, value: "https://gateway.security.svc:8443" }
             # The proxy itself: its run, GET /mock/seed, the flush of its labels.
             - { name: INTERNAL, value: "http://proxy.ofb.svc" }
+            # Every institution the Directory's stand-in lists, one walk each (decision 66);
+            # without it, TARGET, ISSUER and INTERNAL (one institution).
+            - { name: DIRECTORY, value: "http://directory.ofb.svc" }
             - { name: AUTH, value: keycloak }
             - { name: ISSUER, value: "https://keycloak.security.svc/realms/ofb" }
             - { name: CLIENT_ID, value: ofar-walker }

@@ -10,7 +10,9 @@ keystore of every organisation's signing keys.
   list the four API families we serve (consents 3.3.1, accounts 2.4.2, payments-consents and
   payments-pix 5.0.0), each with its ApiDiscoveryEndpoints: one URL per path of the pinned
   specification, at the institution's gateway (its door to the proxy). The receiver is listed
-  too, with no authorisation server.
+  too, with no authorisation server. One field is ours, not the Directory's: `OfarStandIn`, an
+  institution's slug and its defect proxy's in-cluster URL (the walk's run id, seed listing and
+  flush; decision 66).
 - `<organisationId>/application.jwks`: the organisation's public signing keys, as the real
   keystore serves them (keystore.directory.openbankingbrasil.org.br/<id>/application.jwks).
 
@@ -99,6 +101,7 @@ def build(out: Path, manifest: dict, institutions: list[inst.Institution], specs
     out.mkdir(parents=True, exist_ok=True)
     receiver = manifest["clients"]["walker"]
     participants = [organisation(i.organisation_id, i.name, i.cnpj_root, [authorisation_server(i, specs)])
+                    | {"OfarStandIn": {"slug": i.slug, "proxy": f"http://{i.proxy}.{NAMESPACE}.svc"}}
                     for i in institutions]
     participants.append(organisation(receiver["organisation_id"], RECEIVER_NAME, RECEIVER_CNPJ_ROOT, []))
     (out / "participants.json").write_text(json.dumps(participants, indent=1, ensure_ascii=False))
