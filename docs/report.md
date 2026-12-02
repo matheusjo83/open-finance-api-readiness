@@ -24,6 +24,10 @@ one per payment. Each class belongs to one layer, and is measured against that l
 | business | at least one `finding` of a rule but the `reporting.` ones | no finding, but at least one rule said `inconclusive` |
 | reporting | at least one `finding` of a `reporting.` rule ([business-rules.md](business-rules.md#payment-status-reports)) | as above |
 
+Each unit belongs to an **institution** (its `server_org_id`: the exchange's, or the payment's
+label; `unknown` in v3's runs). The layers are also measured per institution (decision 67), in
+`lake.ofb.detection_by_institution` and the Markdown's "By institution" section.
+
 Per **defect class**:
 
 - detected, inconclusive and missed (they add up to the positives);
@@ -55,6 +59,8 @@ much a number can be trusted. Campaigns narrow it.
 The catalogue guarantees four invariants:
 
 - precision 1 in every layer: nothing is flagged without its layer's defect;
+- in every institution as well (precision and conditional recall 1 per layer), and an
+  institution without any defect (the clean one) has nothing flagged;
 - conditional recall 1 in every class;
 - no inconclusive contract check;
 - at least one detection.

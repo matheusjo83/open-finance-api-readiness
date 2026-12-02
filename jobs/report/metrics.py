@@ -9,6 +9,9 @@ class belongs to one layer and is measured against that layer:
   not decide;
 - reporting layer: the same, with the `reporting.` rules over the payments (decision 61).
 
+Each unit belongs to an institution (`server_org_id`, decision 67): the metrics per layer are
+also computed per institution, and the gate holds in each.
+
 Per class: detected, inconclusive, missed, recall (strict: inconclusive counts as missed;
 conditional: over the conclusive positives). Per rule: precision against the classes the rule
 targets. Per layer: precision against any defect of that layer. Proportions come with a 95 %
@@ -80,6 +83,7 @@ TARGETS = {
     **{f"{REPORTING_PREFIX}{c}": [c] for c in REPORTING_CLASSES},
 }
 CLEAN = "clean"
+UNKNOWN = "unknown"  # the institution of a v3 run's unit
 Z = 1.959964  # 95 %
 
 
@@ -105,6 +109,11 @@ def _said(checks: DataFrame, layer: str) -> DataFrame:
         .alias(f"{layer}_rules"))
 
 
+def _org(df: DataFrame):
+    """The institution of a row: its server_org_id (decision 66), null in v3's runs."""
+    return F.col("server_org_id") if "server_org_id" in df.columns else F.lit(None).cast("string")
+
+
 def per_exchange(exchanges: DataFrame, contract: DataFrame, checks: DataFrame, labels: DataFrame) -> DataFrame:
     """One row per unit (an exchange, or a payment of the status reports): its label and what each
     layer said."""
@@ -115,18 +124,21 @@ def per_exchange(exchanges: DataFrame, contract: DataFrame, checks: DataFrame, l
     # Every payment the proxy reported on is labelled, clean or not: the payments are the units.
     payments = (labels.where(F.col("route") == REPORTING_ROUTE)
                 .select("run_id", "interaction_id", F.lit(REPORTING_ROUTE).alias("operation"),
-                        F.lit(None).cast("int").alias("status")))
+                        F.lit(None).cast("int").alias("status"), _org(labels).alias("unit_org")))
     empty = F.array().cast("array<string>")
 
     def flag(layer: str) -> list:
         flagged = F.coalesce(f"{layer}_flagged", F.lit(False))
         return [flagged.alias(f"{layer}_flagged"),
                 (F.coalesce(f"{layer}_inconclusive", F.lit(False)) & ~flagged).alias(f"{layer}_inconclusive")]
-    return (exchanges.select("run_id", "interaction_id", "operation", "status").unionByName(payments)
-            .join(labels.select("interaction_id", "defect_class", "defect_layer"), "interaction_id", "left")
+    return (exchanges.select("run_id", "interaction_id", "operation", "status", _org(exchanges).alias("unit_org"))
+            .unionByName(payments)
+            .join(labels.select("interaction_id", "defect_class", "defect_layer", _org(labels).alias("label_org")),
+                  "interaction_id", "left")
             .join(verdicts, "interaction_id", "left").join(business, "interaction_id", "left")
             .join(status, "interaction_id", "left")
             .select("run_id", "interaction_id", "operation", "status",
+                    F.coalesce("unit_org", "label_org", F.lit(UNKNOWN)).alias("institution"),
                     F.coalesce("defect_class", F.lit(CLEAN)).alias("label"),
                     F.col("defect_layer"),
                     F.coalesce(F.col("contract_verdict").isin("fail", "warn"), F.lit(False)).alias("contract_flagged"),
@@ -136,27 +148,33 @@ def per_exchange(exchanges: DataFrame, contract: DataFrame, checks: DataFrame, l
                     F.coalesce("reporting_rules", empty).alias("reporting_rules")))
 
 
+COUNTS = ["contract_flagged", "business_flagged", "business_inconclusive", "reporting_flagged", "reporting_inconclusive"]
+
+
 def aggregates(rows: DataFrame) -> dict[str, Any]:
     """The counts the metrics need, collected to the driver."""
-    by_label = {r["label"]: r.asDict() for r in rows.groupBy("label").agg(
-        F.count("*").alias("n"),
-        F.sum(F.col("contract_flagged").cast("int")).alias("contract_flagged"),
-        F.sum(F.col("business_flagged").cast("int")).alias("business_flagged"),
-        F.sum(F.col("business_inconclusive").cast("int")).alias("business_inconclusive"),
-        F.sum(F.col("reporting_flagged").cast("int")).alias("reporting_flagged"),
-        F.sum(F.col("reporting_inconclusive").cast("int")).alias("reporting_inconclusive")).collect()}
+    counts = [F.count("*").alias("n"), *(F.sum(F.col(c).cast("int")).alias(c) for c in COUNTS)]
+    grouped = rows.groupBy("institution", "label").agg(*counts).collect()
+    by_institution: dict[str, dict[str, dict]] = {}
+    by_label: dict[str, dict] = {}
+    for r in grouped:
+        row = r.asDict()
+        by_institution.setdefault(row.pop("institution"), {})[r["label"]] = row
+        total = by_label.setdefault(r["label"], {"label": r["label"], "n": 0, **{c: 0 for c in COUNTS}})
+        for c in ["n", *COUNTS]:
+            total[c] += row[c] or 0
     fired = (rows.select("label", F.explode(F.concat("contract_rules", "business_rules", "reporting_rules")).alias("rule"))
              .groupBy("label", "rule").count().collect())
     matrix: dict[str, dict[str, int]] = {}
     for r in fired:
         matrix.setdefault(r["label"], {})[r["rule"]] = r["count"]
     payments = rows.where(F.col("operation") == REPORTING_ROUTE).count()
-    return {"by_label": by_label, "matrix": matrix, "exchanges": rows.count() - payments, "payments": payments,
+    return {"by_label": by_label, "by_institution": by_institution, "matrix": matrix,
+            "exchanges": rows.count() - payments, "payments": payments,
             "runs": sorted(r["run_id"] for r in rows.select("run_id").distinct().collect())}
 
 
-def compute(agg: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
-    by_label, matrix = agg["by_label"], agg["matrix"]
+def _classes(by_label: dict[str, dict]) -> list[dict[str, Any]]:
     classes = []
     for cls in ALL_CLASSES:
         layer = LAYER_OF[cls]
@@ -170,17 +188,10 @@ def compute(agg: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
                         "inconclusive": inconclusive, "missed": n - detected - inconclusive,
                         "recall_strict": strict, "recall_strict_low": s_lo, "recall_strict_high": s_hi,
                         "recall_conditional": cond, "recall_conditional_low": c_lo, "recall_conditional_high": c_hi})
+    return classes
 
-    rules = []
-    for rule, targets in TARGETS.items():
-        flagged = sum(counts.get(rule, 0) for counts in matrix.values())
-        true = sum(matrix.get(c, {}).get(rule, 0) for c in targets)
-        p, lo, hi = wilson(true, flagged)
-        rules.append({"rule": rule, "layer": "contract" if rule.startswith(CONTRACT_PREFIXES)
-                      else "reporting" if rule.startswith(REPORTING_PREFIX) else "business",
-                      "targets": ",".join(targets), "flagged": flagged, "true_positives": true,
-                      "precision": p, "precision_low": lo, "precision_high": hi})
 
+def _layers(by_label: dict[str, dict], classes: list[dict[str, Any]]) -> list[dict[str, Any]]:
     layers = []
     for layer in LAYERS:
         flagged = sum((row.get(f"{layer}_flagged") or 0) for row in by_label.values())
@@ -196,10 +207,31 @@ def compute(agg: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
                        "inconclusive": inconclusive, "recall_strict": r, "recall_strict_low": r_lo,
                        "recall_strict_high": r_hi, "recall_conditional": rc, "recall_conditional_low": rc_lo,
                        "recall_conditional_high": rc_hi})
+    return layers
+
+
+def compute(agg: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    by_label, matrix = agg["by_label"], agg["matrix"]
+    classes = _classes(by_label)
+    rules = []
+    for rule, targets in TARGETS.items():
+        flagged = sum(counts.get(rule, 0) for counts in matrix.values())
+        true = sum(matrix.get(c, {}).get(rule, 0) for c in targets)
+        p, lo, hi = wilson(true, flagged)
+        rules.append({"rule": rule, "layer": "contract" if rule.startswith(CONTRACT_PREFIXES)
+                      else "reporting" if rule.startswith(REPORTING_PREFIX) else "business",
+                      "targets": ",".join(targets), "flagged": flagged, "true_positives": true,
+                      "precision": p, "precision_low": lo, "precision_high": hi})
+
+    layers = _layers(by_label, classes)
+    # Per institution (decision 67): each one's layers, with the units it has.
+    institutions = [{"institution": org, **row}
+                    for org, rows in sorted((agg.get("by_institution") or {}).items())
+                    for row in _layers(rows, _classes(rows))]
 
     cells = [{"label": label, "rule": rule, "exchanges": n}
              for label, counts in sorted(matrix.items()) for rule, n in sorted(counts.items())]
-    return {"by_class": classes, "by_rule": rules, "by_layer": layers, "matrix": cells}
+    return {"by_class": classes, "by_rule": rules, "by_layer": layers, "by_institution": institutions, "matrix": cells}
 
 
 def gate(metrics: dict[str, list[dict[str, Any]]]) -> list[str]:
@@ -216,6 +248,17 @@ def gate(metrics: dict[str, list[dict[str, Any]]]) -> list[str]:
             problems.append(f"{c['defect_class']}: contract checks cannot be inconclusive")
     if not any(c["detected"] for c in metrics["by_class"]):
         problems.append("no defect detected at all")
+    # In each institution too (decision 67): one without any defect has nothing flagged (a clean
+    # institution), and each layer's precision and conditional recall are 1 there as well.
+    for org in sorted({r["institution"] for r in metrics.get("by_institution", [])}):
+        rows = [r for r in metrics["by_institution"] if r["institution"] == org]
+        if not any(r["positives"] for r in rows) and any(r["flagged"] for r in rows):
+            problems.append(f"institution {org}: no defect, {sum(r['flagged'] for r in rows)} units flagged")
+        for r in rows:
+            if r["flagged"] and r["precision"] != 1:
+                problems.append(f"institution {org}: {r['layer']} precision {r['precision']:.3f}")
+            if r["recall_conditional"] is not None and r["recall_conditional"] != 1:
+                problems.append(f"institution {org}: {r['layer']} conditional recall {r['recall_conditional']:.3f}")
     return problems
 
 
@@ -237,6 +280,15 @@ def markdown(name: str, agg: dict[str, Any], metrics: dict[str, list[dict[str, A
                      f"| {_pct(r['recall_strict'], r['recall_strict_low'], r['recall_strict_high'])} "
                      f"| {_pct(r['recall_conditional'], r['recall_conditional_low'], r['recall_conditional_high'])} "
                      f"| {r['detected']} | {r['inconclusive']} | {r['positives']} |")
+    if len(metrics.get("by_institution", [])) > len(LAYERS):
+        lines += ["", "## By institution", "",
+                  "| Institution | Layer | Flagged | Precision | Recall (conditional) | Detected | Inconclusive | Positives |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for r in metrics["by_institution"]:
+            lines.append(f"| `{r['institution']}` | {r['layer']} | {r['flagged']} "
+                         f"| {_pct(r['precision'], r['precision_low'], r['precision_high'])} "
+                         f"| {_pct(r['recall_conditional'], r['recall_conditional_low'], r['recall_conditional_high'])} "
+                         f"| {r['detected']} | {r['inconclusive']} | {r['positives']} |")
     lines += ["", "## By defect class", "",
               "| Class | Layer | Positives | Detected | Inconclusive | Missed | Recall (strict) | Recall (conditional) |",
               "|---|---|---|---|---|---|---|---|"]
@@ -259,5 +311,5 @@ def markdown(name: str, agg: dict[str, Any], metrics: dict[str, list[dict[str, A
     problems = list(problems)
     lines += ["", "## Gate", ""] + ([f"- {p}" for p in problems] if problems else
                                     ["All invariants hold: precision 1 in every layer, conditional recall 1 in every "
-                                     "class, no inconclusive contract check."])
+                                     "class, no inconclusive contract check, in every institution."])
     return "\n".join(lines) + "\n"
