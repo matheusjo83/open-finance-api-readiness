@@ -12,6 +12,10 @@ clients; PAR required and PS256 access tokens; A256GCM as v2.2.0 section 6.3 say
 A128GCM); a parameterized consent scope instead of the fixed `consent:1`; the defaults of a new
 26.8.2 realm for the built-in scopes.
 
+Each transmitting institution has a realm of its own in the same Keycloak (decision 65): the
+first's is `ofb`, as in v3, with the suite's clients, our probes' and the test users; the
+others' (`ofb-<slug>`) have the walk's client and their transmitter's only.
+
 The consent scope carries a script mapper (providers.py, infra/security/authorise-consent.js)
 that approves the consent at the transmitter when a customer's token is issued for it. The
 transmitter, as resource server, has a client of its own for token introspection.
@@ -72,7 +76,7 @@ def redirect_uris(suite_base: str) -> list[str]:
     return [base, base + "?dummy1=lorem&dummy2=ipsum", WALK_REDIRECT]
 
 
-def client(entry: dict, suite_base: str) -> dict:
+def client(entry: dict, suite_base: str, audience: str = RESOURCE_SERVER_CLIENT) -> dict:
     return {
         "clientId": entry["client_id"],
         "name": f"Receiver {entry['organisation_id']}",
@@ -114,7 +118,7 @@ def client(entry: dict, suite_base: str) -> dict:
         # for claims it did not ask for).
         "protocolMappers": [{
             "name": "transmitter audience", "protocol": "openid-connect", "protocolMapper": "oidc-audience-mapper",
-            "config": {"included.client.audience": RESOURCE_SERVER_CLIENT, "access.token.claim": "true",
+            "config": {"included.client.audience": audience, "access.token.claim": "true",
                        "id.token.claim": "false", "introspection.token.claim": "true"},
         }],
         # profile and email only when asked for: the id_token carries no customer data the
@@ -169,15 +173,27 @@ def consent_scope() -> dict:
 
 
 def build(manifest: dict, suite_base: str, cpf: str, default_scopes: Path = DEFAULT_SCOPES,
-          user_profile: Path | None = None) -> dict:
-    """`cpf`: the customers' CPF (attribute `cpf`), which the consents the suite creates name."""
+          user_profile: Path | None = None, institution=None) -> dict:
+    """`cpf`: the customers' CPF (attribute `cpf`), which the consents the suite creates name.
+    `institution` (institutions.Institution): whose realm; the first's when None."""
     user_profile = user_profile or USER_PROFILE
+    first = institution is None or institution.first
+    name = REALM if institution is None else institution.realm
+    rs = manifest["resource_server"] if institution is None else manifest["institutions"][institution.slug]
+    receivers = manifest["clients"].values() if first else [manifest["clients"]["walker"]]
+    users = [{"username": u, "enabled": True, "email": f"{u}@example.com", "emailVerified": True,
+              "firstName": u, "lastName": "OFAR", "attributes": {"cpf": [cpf]},
+              "credentials": [{"type": "password", "value": p, "temporary": False}]}
+             for u, p in USERS.items()] + [
+        {"username": PAYER[0], "enabled": True, "email": f"{PAYER[0]}@example.com", "emailVerified": True,
+         "firstName": PAYER[0], "lastName": "OFAR", "attributes": {"cpf": [PAYER_CPF]},
+         "credentials": [{"type": "password", "value": PAYER[1], "temporary": False}]}]
     defaults = json.loads(default_scopes.read_text())
     scopes = copy.deepcopy(defaults["clientScopes"])
     scopes += [_scope(name) for name in PRODUCT_SCOPES]
     scopes.append(consent_scope())
     return {
-        "realm": REALM,
+        "realm": name,
         "enabled": True,
         "sslRequired": "all",
         "registrationAllowed": False,
@@ -194,15 +210,10 @@ def build(manifest: dict, suite_base: str, cpf: str, default_scopes: Path = DEFA
         "clientScopes": scopes,
         "defaultDefaultClientScopes": defaults["defaultDefaultClientScopes"],
         "defaultOptionalClientScopes": defaults["defaultOptionalClientScopes"],
-        "clients": [*(probe_lifespan(client(entry, suite_base)) for entry in manifest["clients"].values()),
-                    resource_server(manifest["resource_server"])],
-        "users": [{"username": u, "enabled": True, "email": f"{u}@example.com", "emailVerified": True,
-                   "firstName": u, "lastName": "OFAR", "attributes": {"cpf": [cpf]},
-                   "credentials": [{"type": "password", "value": p, "temporary": False}]}
-                  for u, p in USERS.items()] + [
-            {"username": PAYER[0], "enabled": True, "email": f"{PAYER[0]}@example.com", "emailVerified": True,
-             "firstName": PAYER[0], "lastName": "OFAR", "attributes": {"cpf": [PAYER_CPF]},
-             "credentials": [{"type": "password", "value": PAYER[1], "temporary": False}]}],
+        "clients": [*(probe_lifespan(client(entry, suite_base, rs["client_id"])) for entry in receivers),
+                    resource_server(rs)],
+        # The walk makes its customers' users through the admin API (in every realm).
+        "users": users if first else [],
         "components": {
             # The declarative user profile drops attributes it does not declare: `cpf` is
             # declared (admin only), so the consent mapper can send it to the transmitter.

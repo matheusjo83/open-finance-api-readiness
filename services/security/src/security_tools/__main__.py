@@ -23,7 +23,7 @@ import sys
 import time
 from pathlib import Path
 
-from . import evidence, pki, probes, providers, realm, report, results, suite, variants
+from . import directory, evidence, institutions, k8s, pki, probes, providers, realm, report, results, suite, variants
 
 ISSUER = f"https://keycloak.{pki.NAMESPACE}.svc/realms/{realm.REALM}"
 SUITE_BASE = f"https://conformance.{pki.NAMESPACE}.svc"
@@ -44,6 +44,14 @@ def render(out: Path, variant: str | None = None) -> None:
         manifest = pki.build(tls)
     patched, transmitter_defects = variants.apply(realm.build(manifest, SUITE_BASE, CPF), variant)
     (out / "realm.json").write_text(json.dumps(patched, indent=1))
+    # The other institutions' realms (decision 65): the variants are the first's only.
+    every = institutions.load()
+    for old in out.glob("realm-*.json"):
+        old.unlink()
+    for institution in every[1:]:
+        (out / f"realm-{institution.slug}.json").write_text(
+            json.dumps(realm.build(manifest, SUITE_BASE, CPF, institution=institution), indent=1))
+    directory.build(out / "directory", manifest, every)
     # What make auth-deploy sets as the transmitter's TRANSMITTER_DEFECTS, and the run's label.
     (out / "transmitter-defects").write_text(transmitter_defects)
     (out / "variant").write_text(variant or "")
@@ -59,7 +67,8 @@ def render(out: Path, variant: str | None = None) -> None:
             suite.build(manifest, tls, issuer=ISSUER, suite_base=SUITE_BASE, resource_base=RESOURCE_BASE, cpf=CPF,
                         flavour=flavour), indent=1))
     (out / "plan-name.txt").write_text(suite.plan_name() + "\n")
-    print(f"rendered {out}: realm {realm.REALM}, clients {', '.join(manifest['clients'])}")
+    print(f"rendered {out}: realms {', '.join(i.realm for i in every)}, clients {', '.join(manifest['clients'])}, "
+          f"{len(every)} institutions in the Directory")
 
 
 def run(plan: str, config: Path, export: Path, variant: str | None = None, flavour: str = "accounts") -> int:
@@ -109,6 +118,11 @@ def run(plan: str, config: Path, export: Path, variant: str | None = None, flavo
 def main() -> None:
     parser = argparse.ArgumentParser(prog="security_tools")
     sub = parser.add_subparsers(dest="command", required=True)
+    institutions_parser = sub.add_parser("institutions", help="the other institutions' and the Directory's objects")
+    institutions_parser.add_argument("out", type=Path)
+    institutions_parser.add_argument("--which", choices=["ci", "all"], default="ci")
+    institutions_parser.add_argument("--transmitter-image-id", default="unset")
+    institutions_parser.add_argument("--proxy-image-id", default="unset")
     render_parser = sub.add_parser("render")
     render_parser.add_argument("out", type=Path)
     render_parser.add_argument("--variant", choices=sorted(variants.VARIANTS), default=None)
@@ -127,6 +141,10 @@ def main() -> None:
     run_parser.add_argument("config", type=Path)
     run_parser.add_argument("export", type=Path)
     args = parser.parse_args()
+    if args.command == "institutions":
+        deployed = k8s.render(args.out, args.which, {"transmitter": args.transmitter_image_id, "proxy": args.proxy_image_id})
+        print(f"rendered {args.out / 'k8s'}: institutions {', '.join(i.slug for i in deployed)} and the Directory")
+        return
     if args.command == "render":
         render(args.out, args.variant)
     elif args.command == "variants":

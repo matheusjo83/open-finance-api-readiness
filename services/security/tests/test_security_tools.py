@@ -1,6 +1,7 @@
 """The PKI, the realm against FAPI-BR v2.2.0 and the conformance suite's plan configuration."""
 
 import json
+import re
 
 import pytest
 from cryptography import x509
@@ -8,7 +9,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from cryptography.hazmat.primitives import hashes
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
-from security_tools import pki, providers, realm, suite
+from security_tools import institutions, pki, providers, realm, suite
 from security_tools.__main__ import CPF, ISSUER, RESOURCE_BASE, SUITE_BASE, render
 
 SUITE = "https://conformance.security.svc"
@@ -100,19 +101,38 @@ def test_a_signing_key_signs_and_verifies(built):
 
 def test_the_directory_publishes_every_organisations_signing_key(built):
     """The Directory's stand-in of the Payments API's signed messages (decision 54): the clients'
-    -sig keys and the transmitter's own, public only, by organisationId."""
+    -sig keys and every institution's own (decision 65), public only, by organisationId."""
     out, manifest = built
     directory = json.loads((out / "pki" / manifest["directory"]).read_text())
-    rs = manifest["resource_server"]
-    expected = {c["organisation_id"] for c in manifest["clients"].values()} | {rs["organisation_id"]}
+    expected = ({c["organisation_id"] for c in manifest["clients"].values()}
+                | {i["organisation_id"] for i in manifest["institutions"].values()})
     assert set(directory) == expected
     for entry in manifest["clients"].values():
         assert directory[entry["organisation_id"]]["keys"] == [k for k in entry["public_jwks"]["keys"] if k["use"] == "sig"]
-    signing = json.loads((out / "pki" / rs["signing"]).read_text())
-    assert signing["organisation_id"] == rs["organisation_id"]
-    public = [{k: v for k, v in key.items() if k in ("kty", "kid", "use", "alg", "n", "e")} for key in signing["keys"]]
-    assert directory[rs["organisation_id"]]["keys"] == public and "d" in signing["keys"][0]
+    for rs in manifest["institutions"].values():
+        signing = json.loads((out / "pki" / rs["signing"]).read_text())
+        assert signing["organisation_id"] == rs["organisation_id"]
+        public = [{k: v for k, v in key.items() if k in ("kty", "kid", "use", "alg", "n", "e")} for key in signing["keys"]]
+        assert directory[rs["organisation_id"]]["keys"] == public and "d" in signing["keys"][0]
     assert all("d" not in k for keys in directory.values() for k in keys["keys"])
+
+
+def test_each_institution_has_its_own_keys_and_gateway(built):
+    """The first keeps v3's names and organisationId (the security layer's target); every one has
+    its own introspection client, signing key and gateway certificate (decision 65)."""
+    out, manifest = built
+    first, *others = institutions.load()
+    assert manifest["resource_server"] == manifest["institutions"][first.slug]
+    assert first.organisation_id == pki.Client("transmitter").organisation_id and first.gateway == "gateway"
+    entries = [manifest["institutions"][i.slug] for i in [first, *others]]
+    assert len({e["organisation_id"] for e in entries}) == len({e["cert"] for e in entries}) == len(entries)
+    keys = [json.loads((out / "pki" / e["signing"]).read_text())["keys"][0]["n"] for e in entries]
+    assert len(set(keys)) == len(keys)
+    for i in others:
+        names = cert(out / "pki" / manifest["servers"][i.gateway]["cert"]).extensions.get_extension_for_class(
+            x509.SubjectAlternativeName).value.get_values_for_type(x509.DNSName)
+        assert f"gateway-{i.slug}.security.svc" in names and i.realm == f"ofb-{i.slug}"
+        assert manifest["institutions"][i.slug]["client_id"] == f"ofar-transmitter-{i.slug}"
 
 
 def test_the_pki_is_kept_when_rendered_again(built, tmp_path):
@@ -708,3 +728,90 @@ def test_ci_takes_fapis_gaps_and_their_probes_and_every_probe_at_the_baseline():
     assert report.judge(report.parse([conformance_line(None), fapi_only]))["failures"] == [
         "run 1 (baseline): not every probe ran"]
     assert report.judge(report.parse([gap, conformance_line(None), probes_line(None)]))["gate"]
+
+
+def test_each_other_institution_has_a_realm_of_its_own(built):
+    """Decision 65: ofb-<slug>, with the walk's client (its tokens for that institution's
+    transmitter) and the transmitter's introspection client only; the same FAPI-BR policy."""
+    out, manifest = built
+    first = json.loads((out / "realm.json").read_text())
+    for i in institutions.load()[1:]:
+        r = json.loads((out / f"realm-{i.slug}.json").read_text())
+        assert r["realm"] == f"ofb-{i.slug}" and r["users"] == []
+        assert sorted(c["clientId"] for c in r["clients"]) == sorted(["ofar-walker", f"ofar-transmitter-{i.slug}"])
+        walker = next(c for c in r["clients"] if c["clientId"] == "ofar-walker")
+        assert walker["protocolMappers"][0]["config"]["included.client.audience"] == f"ofar-transmitter-{i.slug}"
+        rs = next(c for c in r["clients"] if c["clientId"] == f"ofar-transmitter-{i.slug}")
+        assert rs["attributes"]["jwks.string"] == json.dumps(manifest["institutions"][i.slug]["public_jwks"])
+        assert r["clientPolicies"] == first["clientPolicies"] and r["clientProfiles"] == first["clientProfiles"]
+        assert r["accessTokenLifespan"] == first["accessTokenLifespan"]
+    assert first["realm"] == "ofb" and "ofar-client1" in {c["clientId"] for c in first["clients"]}
+
+
+def test_the_consent_mapper_approves_at_the_realms_own_transmitter():
+    script = providers.SCRIPT.read_text()
+    assert '"http://transmitter" + realm.getName().substring("ofb".length) + ".ofb.svc"' in script
+
+
+def test_the_directory_lists_every_institution_in_the_official_shape(built):
+    """participants.json: the real listing's fields (a subset), one authorisation server per
+    institution with the four API families at its gateway, the receiver with none; the keystore
+    serves each organisation's public signing keys."""
+    from security_tools import directory
+
+    out, manifest = built
+    participants = json.loads((out / "directory" / "participants.json").read_text())
+    every = institutions.load()
+    receiver = manifest["clients"]["walker"]["organisation_id"]
+    assert [p["OrganisationId"] for p in participants] == [i.organisation_id for i in every] + [receiver]
+    for p, i in zip(participants, every):
+        assert p["RegistrationNumber"] == i.cnpj and p["RegistrationId"] == i.cnpj_root and len(i.cnpj) == 14
+        assert {r["Role"] for r in p["OrgDomainRoleClaims"]} == {"DADOS", "PAGTO"}
+        (server,) = p["AuthorisationServers"]
+        assert server["Issuer"] == f"https://keycloak.security.svc/realms/{i.realm}" and server["SupportsDCR"] is False
+        assert server["OpenIDDiscoveryDocument"] == server["Issuer"] + "/.well-known/openid-configuration"
+        families = {r["ApiFamilyType"]: r for r in server["ApiResources"]}
+        assert set(families) == {"consents", "accounts", "payments-consents", "payments-pix"}
+        assert families["consents"]["ApiVersion"] == "3.3.1" and families["payments-pix"]["ApiVersion"] == "5.0.0"
+        endpoints = [e["ApiEndpoint"] for r in server["ApiResources"] for e in r["ApiDiscoveryEndpoints"]]
+        assert all(e.startswith(f"https://{i.gateway}.security.svc:8443/open-banking/") for e in endpoints)
+        assert f"https://{i.gateway}.security.svc:8443/open-banking/payments/v5/pix/payments" in endpoints
+        assert len(endpoints) == 4 + 6 + 2 + 3  # the pinned specs' paths
+        keystore = json.loads((out / "directory" / i.organisation_id / "application.jwks").read_text())
+        signing = json.loads((out / "pki" / manifest["institutions"][i.slug]["signing"]).read_text())
+        assert keystore["keys"][0]["n"] == signing["keys"][0]["n"] and "d" not in keystore["keys"][0]
+    assert participants[-1]["AuthorisationServers"] == [] and (out / "directory" / receiver / "application.jwks").exists()
+    assert directory.BASE == "http://directory.ofb.svc"
+
+
+def test_the_other_institutions_objects_are_the_firsts_renamed(built):
+    """make institutions-apply's objects (k8s.py): each other institution's transmitter, proxy and
+    gateway with its own names, realm, seeds, rates and Secrets; the first's are not in them; the
+    Directory lists what is deployed."""
+    from security_tools import k8s
+
+    out, _ = built
+    deployed = k8s.render(out, "all", {"transmitter": "t1", "proxy": "p1"})
+    profiles = institutions.profiles()
+    assert sorted(p.name for p in (out / "k8s").iterdir()) == sorted(
+        ["directory.yaml"] + [f"institution-{i.slug}.yaml" for i in deployed[1:]])
+    for i in deployed[1:]:
+        text = (out / "k8s" / f"institution-{i.slug}.yaml").read_text()
+        names = re.findall(r"^  name: (\S+)$", text, re.M)
+        assert sorted(names) == sorted([f"transmitter-security-{i.slug}", f"proxy-security-{i.slug}", f"gateway-tls-{i.slug}",
+                                        f"gateway-nginx-{i.slug}", f"transmitter-{i.slug}", f"transmitter-{i.slug}",
+                                        f"proxy-{i.slug}", f"proxy-{i.slug}", f"gateway-{i.slug}", f"gateway-{i.slug}"])
+        assert f'realms/ofb-{i.slug}"' in text and f"value: ofar-transmitter-{i.slug} }}" in text
+        assert f'TRANSMITTER_SEED, value: "{i.data_seed}"' in text and f'DEFECT_SEED, value: "{i.seed}"' in text
+        assert f'"http://transmitter-{i.slug}.ofb.svc"' in text and f"https://gateway-{i.slug}.security.svc:8443" in text
+        line = next(l for l in text.splitlines() if "{ name: DEFECT_RATES, value: " in l)
+        value = json.loads(line.split("value: ", 1)[1].removesuffix(" }"))
+        assert (json.loads(value) if value else {}) == profiles[i.profile]
+        assert "name: transmitter\n" not in text and "name: proxy\n" not in text and "name: gateway\n" not in text
+        assert f"proxy_pass http://transmitter-{i.slug}.ofb.svc;" in text.replace("\\n", "\n")
+    participants = json.loads((out / "directory-all" / "participants.json").read_text())
+    assert len([p for p in participants if p["AuthorisationServers"]]) == len(deployed)
+    ci = k8s.render(out, "ci", {"transmitter": "t1", "proxy": "p1"})
+    assert [i.slug for i in ci] == [i.slug for i in institutions.load() if i.ci]
+    participants = json.loads((out / "directory-ci" / "participants.json").read_text())
+    assert len([p for p in participants if p["AuthorisationServers"]]) == len(ci)

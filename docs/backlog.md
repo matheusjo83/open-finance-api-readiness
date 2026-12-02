@@ -157,7 +157,12 @@ Each one is a release of its own, designed before it is built (sources, scope, d
 rules and their gate), as items 13, 19, 20 and 21 were. What follows is the scope as seen now, what
 each depends on and the questions its design must answer. Suggested order: 22 to 24.
 
-- [ ] **22. Several institutions**: the receiver against many transmitters.
+- [ ] **22. Several institutions**: the receiver against many transmitters
+  ([institutions.md](institutions.md)). Designed on 2026-12-01: one Keycloak with a realm each,
+  two institutions in CI and three profiles in the campaign, the Directory's participants listing
+  without DCR. Stage 1 (decision 65): the institutions, their keys, realms and deployments, the
+  Directory's stand-in. Next: the walk through the Directory and the institution in the data
+  (stage 2), the reports per institution (stage 3), the campaign and v4.0.0 (stage 4).
   - Scope: N transmitters, each an organisation with its own certificates, dataset and defect
     seed; a Directory stand-in (participants, their endpoints and keys) that the walk reads
     instead of fixed URLs.

@@ -94,6 +94,7 @@ load_image = scripts/load-image.sh $(CLUSTER) $(1) $(2) $(IMAGES_CACHE)
 
 .PHONY: tools charts specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
+  institutions-apply institutions-deploy institutions-smoke \
   security-test security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
   validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign payments-campaign status-campaign reports \
   up smoke diagnose down
@@ -208,7 +209,7 @@ validator-test: $(BIN)/uv specs
 	cd services/validator && uv run --locked pytest
 
 # The security tools: the PKI, the realm against FAPI-BR v2.2.0, the suite's plan configuration.
-security-test: $(BIN)/uv
+security-test: $(BIN)/uv specs
 	cd services/security && uv run --locked pytest
 
 cluster: tools
@@ -248,9 +249,10 @@ transmitter-image: cluster
 # Applies a manifest with a hash of the image's build inputs in its ofar/image-id annotation, so
 # the pod is replaced only when they change. (Docker's image id is not used: with the containerd
 # image store it changes on every build, even a fully cached one.)
+image_id = $$(cd $(1) && find Dockerfile pyproject.toml uv.lock .python-version src -type f \
+  ! -path '*/__pycache__/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)
 define apply_with_image_id
-sed "s|ofar/image-id: .*|ofar/image-id: \"$$(cd $(1) && find Dockerfile pyproject.toml uv.lock .python-version src -type f \
-  ! -path '*/__pycache__/*' | LC_ALL=C sort | xargs sha256sum | sha256sum | cut -c1-12)\"|" $(2) | kubectl apply -f -
+sed "s|ofar/image-id: .*|ofar/image-id: \"$(call image_id,$(1))\"|" $(2) | kubectl apply -f -
 endef
 
 transmitter-deploy: transmitter-image
@@ -266,7 +268,7 @@ security-image: cluster $(OIDF_SCRIPTS)
 # VARIANT: one defect of the security layer (services/security/src/security_tools/variants.py);
 # empty, the clean realm and transmitter.
 VARIANT ?=
-security-render: $(BIN)/uv
+security-render: $(BIN)/uv specs
 	cd services/security && uv run --locked python -m security_tools render $(CURDIR)/$(SECURITY_DIR) \
 	  $(if $(VARIANT),--variant $(VARIANT))
 
@@ -279,7 +281,7 @@ define security_object
 kubectl -n security create $(1) --dry-run=client -o yaml | kubectl apply -f -
 endef
 define config_id
-$$(cat $(SECURITY_DIR)/realm.json $(SECURITY_DIR)/ofar-scripts.jar $(SECURITY_DIR)/keycloak-admin-password \
+$$(cat $(SECURITY_DIR)/realm*.json $(SECURITY_DIR)/ofar-scripts.jar $(SECURITY_DIR)/keycloak-admin-password \
   $(SECURITY_DIR)/pki/*.pem infra/security/*.conf | sha256sum | cut -c1-12)
 endef
 auth-deploy: cluster security-render transmitter-deploy
@@ -287,7 +289,9 @@ auth-deploy: cluster security-render transmitter-deploy
 	  --from-file=tls.key=$(SECURITY_DIR)/pki/keycloak.key --from-file=ca.pem=$(SECURITY_DIR)/pki/ca.pem)
 	$(call security_object,secret generic gateway-tls --from-file=tls.crt=$(SECURITY_DIR)/pki/gateway.pem \
 	  --from-file=tls.key=$(SECURITY_DIR)/pki/gateway.key --from-file=ca.pem=$(SECURITY_DIR)/pki/ca.pem)
-	$(call security_object,secret generic keycloak-realm --from-file=ofb-realm.json=$(SECURITY_DIR)/realm.json)
+	@# Every institution's realm (decision 65): ofb, and ofb-<slug> from realm-<slug>.json.
+	$(call security_object,secret generic keycloak-realm --from-file=ofb-realm.json=$(SECURITY_DIR)/realm.json \
+	  $(foreach f,$(wildcard $(SECURITY_DIR)/realm-*.json),--from-file=$(patsubst realm-%.json,ofb-%-realm.json,$(notdir $(f)))=$(f)))
 	$(call security_object,secret generic keycloak-providers --from-file=ofar-scripts.jar=$(SECURITY_DIR)/ofar-scripts.jar)
 	$(call security_object,secret generic keycloak-admin --from-file=password=$(SECURITY_DIR)/keycloak-admin-password)
 	$(call security_object,configmap gateway-nginx --from-file=nginx.conf=infra/security/gateway.conf)
@@ -381,6 +385,33 @@ proxy-image: cluster
 	$(KIND_LOAD) $(PROXY_IMAGE)
 
 # Both proxies: the walk's and the limits one (only the limit classes on, for k6).
+# The transmitting institutions beyond the first (infra/institutions.json, decision 65): each one's
+# transmitter, defect proxy and mTLS gateway, from the first's manifests with the names changed,
+# and the Directory's stand-in listing those deployed (http://directory.ofb.svc). Its realm comes
+# with the others' in make auth-deploy. INSTITUTIONS: ci (those CI deploys) or all (the campaign).
+# institutions-apply assumes the images, Keycloak and the first institution are deployed (CI's
+# order); institutions-deploy makes sure of it.
+INSTITUTIONS ?= ci
+institutions-apply: $(BIN)/uv specs
+	cd services/security && uv run --locked python -m security_tools institutions $(CURDIR)/$(SECURITY_DIR) \
+	  --which $(INSTITUTIONS) --transmitter-image-id "$(call image_id,services/transmitter)" \
+	  --proxy-image-id "$(call image_id,services/proxy)"
+	kubectl apply -f $(SECURITY_DIR)/k8s/
+	kubectl -n ofb rollout status deployment/directory --timeout=3m
+	for f in $(SECURITY_DIR)/k8s/institution-*.yaml; do \
+	  [ -e "$$f" ] || continue; slug=$$(basename $$f .yaml); slug=$${slug#institution-}; \
+	  for d in transmitter proxy; do kubectl -n ofb rollout status deployment/$$d-$$slug --timeout=3m || exit 1; done; \
+	  kubectl -n security rollout status deployment/gateway-$$slug --timeout=3m || exit 1; \
+	done
+
+institutions-deploy: auth-deploy proxy-deploy
+	$(MAKE) --no-print-directory institutions-apply
+
+# Every institution through the Directory: its organisation and keystore, its realm's discovery
+# document, and its gateway answering through its proxy (scripts/institutions_smoke.py).
+institutions-smoke:
+	kubectl -n ofb exec -i deploy/proxy -- python - < scripts/institutions_smoke.py
+
 proxy-deploy: proxy-image
 	$(call apply_with_image_id,services/proxy,infra/k8s/proxy.yaml)
 	$(call apply_with_image_id,services/proxy,infra/k8s/proxy-limits.yaml)

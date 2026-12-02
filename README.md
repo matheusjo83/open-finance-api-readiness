@@ -232,6 +232,21 @@ make limits-campaign SEEDS=5 LIMITS_REPORT=x   # a run per seed, one report over
 See [docs/limits.md](docs/limits.md) for the load and [docs/limits-job.md](docs/limits-job.md)
 for the verdicts and the detection report.
 
+## Several institutions
+
+The receiver is being taken from one transmitter to several (backlog item 22, v4.0.0, in
+progress). `infra/institutions.json` lists them: `alfa`, the transmitter of v3, `beta`, a clean
+one, both in CI, and `gama`, with boosted business defects, for the campaign. Each has its own
+keys, realm in the one Keycloak, transmitter, defect proxy and mTLS gateway, and a stand-in of the
+Open Finance Brasil Directory lists them in the shape of the real participants listing.
+
+```bash
+make institutions-deploy   # the other institutions and the Directory (INSTITUTIONS=ci or all)
+make institutions-smoke    # each institution through the Directory
+```
+
+See [docs/institutions.md](docs/institutions.md).
+
 ## Security (FAPI-BR)
 
 Backlog item 19. The transmitter's authorisation server is Keycloak 26.8.2 with a realm set for

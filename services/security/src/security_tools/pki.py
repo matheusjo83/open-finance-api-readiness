@@ -7,6 +7,10 @@ The Payments API signs its messages (decision 54): each organisation signs with 
 (the clients' `-sig` keys; the transmitter's own `transmitter-msg`, of its organisationId), and
 `directory.json` stands for the Directory that publishes them: organisationId -> public JWKS.
 
+Each transmitting institution (institutions.py, decision 65) has its resource server's client
+and signing key and its gateway's certificate; the first keeps v3's names (`transmitter`,
+`gateway`), and `resource_server` in the manifest is it.
+
 Real Open Finance certificates come from ICP-Brasil through the Directory; here every key is
 made on the spot, kept in .cache/ and in Kubernetes Secrets, and never committed. The client
 certificates carry what the Brazilian certificate standard puts in the subject: the
@@ -24,6 +28,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
+from . import institutions as inst
 
 NAMESPACE = "security"
 # The servers, by their in-cluster Service name (gateway: the transmitter's mTLS gateway).
@@ -103,9 +109,15 @@ def _issue(subject: x509.Name, key, ca_cert, ca_key, now, *, server_names=None, 
     return builder.sign(ca_key, hashes.SHA256())
 
 
-def build(out: Path, now: datetime.datetime | None = None) -> dict:
+def servers(institutions: list) -> tuple[str, ...]:
+    """The servers with a certificate: the fixed ones and the other institutions' gateways."""
+    return SERVERS + tuple(i.gateway for i in institutions if not i.first)
+
+
+def build(out: Path, now: datetime.datetime | None = None, institutions: list | None = None) -> dict:
     """Writes the PKI to out/ and returns its manifest (also written as manifest.json)."""
     now = now or datetime.datetime.now(datetime.UTC)
+    institutions = inst.load() if institutions is None else institutions
     out.mkdir(parents=True, exist_ok=True)
 
     ca_key = _key()
@@ -122,7 +134,7 @@ def build(out: Path, now: datetime.datetime | None = None) -> dict:
     (out / "ca.pem").write_bytes(_pem_cert(ca_cert))
 
     manifest = {"ca": "ca.pem", "servers": {}, "clients": {}}
-    for server in SERVERS:
+    for server in servers(institutions):
         key = _key()
         names = hostnames(server)
         cert = _issue(x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, names[0])]), key,
@@ -152,30 +164,34 @@ def build(out: Path, now: datetime.datetime | None = None) -> dict:
             "cert": f"{name}.pem", "key": f"{name}.key", "jwks": f"{name}.jwks.json",
             "public_jwks": {"keys": [jwk(k, kid, use, alg, private=False) for k, kid, use, alg in keys]},
         }
-    # The resource server: a client of Keycloak's introspection endpoint (private_key_jwt, mTLS).
-    rs = Client(RESOURCE_SERVER)
-    tls_key, sig_key, msg_key = _key(), _key(), _key()
-    subject = x509.Name([x509.NameAttribute(NameOID.COUNTRY_NAME, "BR"),
-                         x509.NameAttribute(NameOID.ORGANIZATION_NAME, "OFAR transmitter"),
-                         x509.NameAttribute(NameOID.COMMON_NAME, rs.client_id)])
-    cert = _issue(subject, tls_key, ca_cert, ca_key, now, client=True)
-    name = RESOURCE_SERVER
-    (out / f"{name}.pem").write_bytes(_pem_cert(cert))
-    (out / f"{name}.key").write_bytes(_pem_key(tls_key))
-    (out / f"{name}.jwks.json").write_text(json.dumps(
-        {"keys": [jwk(sig_key, f"{name}-sig", "sig", "PS256", private=True)]}, indent=1))
-    # Its signing key for the Payments API's messages, with the organisation it signs for.
-    (out / f"{name}-signing.jwks.json").write_text(json.dumps(
-        {"organisation_id": rs.organisation_id, "keys": [jwk(msg_key, f"{name}-msg", "sig", "PS256", private=True)]},
-        indent=1))
-    manifest["resource_server"] = {
-        "client_id": rs.client_id, "organisation_id": rs.organisation_id, "cert": f"{name}.pem", "key": f"{name}.key",
-        "jwks": f"{name}.jwks.json", "signing": f"{name}-signing.jwks.json",
-        "public_jwks": {"keys": [jwk(sig_key, f"{name}-sig", "sig", "PS256", private=False)]},
-    }
+    # Each institution's resource server: a client of its realm's introspection endpoint
+    # (private_key_jwt, mTLS), and its signing key for the Payments API's messages.
     directory = {entry["organisation_id"]: {"keys": [k for k in entry["public_jwks"]["keys"] if k["use"] == "sig"]}
                  for entry in manifest["clients"].values()}
-    directory[rs.organisation_id] = {"keys": [jwk(msg_key, f"{name}-msg", "sig", "PS256", private=False)]}
+    manifest["institutions"] = {}
+    for institution in institutions:
+        tls_key, sig_key, msg_key = _key(), _key(), _key()
+        name = institution.transmitter
+        subject = x509.Name([x509.NameAttribute(NameOID.COUNTRY_NAME, "BR"),
+                             x509.NameAttribute(NameOID.ORGANIZATION_NAME, f"OFAR {name}"),
+                             x509.NameAttribute(NameOID.COMMON_NAME, institution.client_id)])
+        cert = _issue(subject, tls_key, ca_cert, ca_key, now, client=True)
+        (out / f"{name}.pem").write_bytes(_pem_cert(cert))
+        (out / f"{name}.key").write_bytes(_pem_key(tls_key))
+        (out / f"{name}.jwks.json").write_text(json.dumps(
+            {"keys": [jwk(sig_key, f"{name}-sig", "sig", "PS256", private=True)]}, indent=1))
+        (out / f"{name}-signing.jwks.json").write_text(json.dumps(
+            {"organisation_id": institution.organisation_id,
+             "keys": [jwk(msg_key, f"{name}-msg", "sig", "PS256", private=True)]}, indent=1))
+        manifest["institutions"][institution.slug] = {
+            "client_id": institution.client_id, "organisation_id": institution.organisation_id,
+            "cert": f"{name}.pem", "key": f"{name}.key", "jwks": f"{name}.jwks.json", "signing": f"{name}-signing.jwks.json",
+            "public_jwks": {"keys": [jwk(sig_key, f"{name}-sig", "sig", "PS256", private=False)]},
+            "gateway": manifest["servers"][institution.gateway],
+        }
+        directory[institution.organisation_id] = {"keys": [jwk(msg_key, f"{name}-msg", "sig", "PS256", private=False)]}
+    # v3's name for the first institution's (the security layer's target).
+    manifest["resource_server"] = manifest["institutions"][institutions[0].slug]
     (out / "directory.json").write_text(json.dumps(directory, indent=1))
     manifest["directory"] = "directory.json"
     (out / "manifest.json").write_text(json.dumps(manifest, indent=1))
@@ -184,5 +200,8 @@ def build(out: Path, now: datetime.datetime | None = None) -> dict:
 
 def current(manifest: dict) -> bool:
     """Whether a kept PKI has every server and client this version needs."""
-    return (set(manifest.get("servers", {})) == set(SERVERS) and set(manifest.get("clients", {})) == set(CLIENTS)
+    institutions = inst.load()
+    return (set(manifest.get("servers", {})) == set(servers(institutions))
+            and set(manifest.get("clients", {})) == set(CLIENTS)
+            and set(manifest.get("institutions", {})) == {i.slug for i in institutions}
             and "resource_server" in manifest and "directory" in manifest)

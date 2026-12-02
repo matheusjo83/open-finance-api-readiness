@@ -10,7 +10,9 @@
  * into a provider jar by `security_tools render`; adds no claim.
  */
 var LOG = Java.type("org.jboss.logging.Logger").getLogger("ofar.consent");
-var TRANSMITTER = "http://transmitter.ofb.svc";
+// Each institution's realm approves at its own transmitter (decision 65): realm ofb ->
+// transmitter, ofb-<slug> -> transmitter-<slug>.
+var TRANSMITTER = "http://transmitter" + realm.getName().substring("ofb".length) + ".ofb.svc";
 
 var match = /(?:^| )consent:(\S+)/.exec(token.getScope() || "");
 if (match && user.getServiceAccountClientLink() == null) {

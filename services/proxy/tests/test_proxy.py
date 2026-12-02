@@ -336,3 +336,18 @@ def test_a_timeout_outside_open_finance_is_a_bare_504():
         assert client.get("/mock/seed").status_code == 504
         client.post("/_proxy/flush")
     assert [r for r in store.records("labels/") if r.get("path") == "/mock/seed"] == []
+
+
+def test_the_institutions_profiles_are_valid_rates():
+    """infra/institutions.json (decision 65): every profile is a DEFECT_RATES the proxy accepts, and
+    `clean` turns off every class of the catalogue, payment status classes included."""
+    import json
+    from pathlib import Path
+
+    from defect_proxy.status_reports import STATUS_CATALOGUE
+
+    profiles = json.loads((Path(__file__).resolve().parents[3] / "infra/institutions.json").read_text())["profiles"]
+    for name, rates in profiles.items():
+        parse_rates(json.dumps(rates) if rates else None)
+    clean = parse_rates(json.dumps(profiles["clean"]))
+    assert all(clean[d.id] == 0 for d in [*CATALOGUE, *STATUS_CATALOGUE])
