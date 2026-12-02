@@ -130,7 +130,7 @@ Item 21 was released as [v3.0.0](https://github.com/matheusjo83/open-finance-api
 
 Designed on 2026-11-30, for v3.1.0.
 
-- [ ] **Payment status reports** (decision 55 left them for an item of their own): the transmitter, as the
+- [x] **Payment status reports** (v3.1.0; decision 55 left them for an item of their own): the transmitter, as the
   server, reports the walk's payments to the PCM's Payment Status API (`/report-api/v1/payments/status`:
   `SCHD` at a scheduled payment's creation, `ACSC` or `RJCT` at the settlement, `CANC` at the cancellation),
   and a PySpark job checks them against the payments' reports of both sides, by the portal's pages of
@@ -145,8 +145,9 @@ Designed on 2026-11-30, for v3.1.0.
   - Left out: the payments measured by the history and the operational job (`endpoints.measured`).
   - Stage 1 (#51): the holder's reports, written by the proxy, eight classes at rate 0. Stage 2
     (decision 61): the eight rules `reporting.*` in the business-rules job, the detection report's
-    `reporting` layer gated, default rates 0.12, the jobs' tests over a run with all eight. Next: a
-    reference campaign, then v3.1.0.
+    `reporting` layer gated, default rates 0.12, the jobs' tests over a run with all eight. Stage 3
+    (decision 62): a campaign of the eight classes, twenty seeds, 180 payments, precision and
+    recall 100 % ([status-report.md](status-report.md)).
 
 ## Later
 
