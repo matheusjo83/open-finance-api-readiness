@@ -249,3 +249,53 @@ def test_business(validate):
     last_list = [e for e in ordered if e["operation"] == "accountsGetAccounts" and e["consent"] == new_consent][-1]
     after = [e for e in ordered if e["seq"] > last_list["seq"] and e["consent"] == new_consent]
     assert after and all(e["status"] == 200 for e in after)
+
+
+class _GivesUpOnce:
+    """The walk's client, giving up (a timeout) on the first call to a path that matches."""
+
+    def __init__(self, client, fragment: str) -> None:
+        self.client, self.fragment, self.done = client, fragment, False
+
+    def request(self, method, url, **kwargs):
+        import httpx2
+
+        if not self.done and self.fragment in url:
+            self.done = True
+            raise httpx2.ReadTimeout("timed out")
+        return self.client.request(method, url, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(self.client, name)
+
+
+def test_a_call_the_client_gives_up_on_is_a_408(specs, signing):
+    """No response to judge: the result is skipped, the exchange kept as a 408, the client's PCM
+    report says 408 (requirements.json `timeout`), and the walk goes on."""
+    import httpx2
+    from starlette.testclient import TestClient
+
+    from contract_validator.validate import run
+    from defect_proxy.app import create_app as create_proxy
+    from defect_proxy.labels import LabelSink
+    from defect_proxy.labels import MemoryStore as LabelStore
+
+    from .conftest import RUN_ID, make_transmitter, make_walker, proxy_signer
+
+    proxy = create_proxy(httpx2.ASGITransport(app=make_transmitter(signing)), seed=42, rates=zero_rates(),
+                         sink=LabelSink(LabelStore(), run_id=RUN_ID), flush_seconds=3600, signer=proxy_signer(signing))
+    store = MemoryStore()
+    with TestClient(proxy) as inner:
+        client = _GivesUpOnce(inner, "/balances")
+        summary = run(client, specs, store, walker=make_walker(client, signing))
+    results = store.records("contract/")
+    skipped = [r for r in results if r["verdict"] == "skip"]
+    assert len(skipped) == 1 and skipped[0]["status"] == 408 and skipped[0]["path"].endswith("/balances")
+    assert skipped[0]["operation"] == "accountsGetAccountsAccountIdBalances" and skipped[0]["rules"] == []
+    interaction = skipped[0]["interaction_id"]
+    exchange = next(e for e in store.records("exchanges/") if e["interaction_id"] == interaction)
+    assert exchange["status"] == 408 and exchange["response_body"] is None
+    report = next(r["report"] for r in store.records("pcm/client/") if r["report"].get("fapiInteractionId") == interaction)
+    assert report["statusCode"] == 408 and "errorCodes" not in report.get("additionalInfo", {})
+    # The walk went on: every other result passes, as on a clean run.
+    assert summary["verdicts"] == {"pass": len(results) - 1, "skip": 1}

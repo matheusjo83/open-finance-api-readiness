@@ -147,12 +147,12 @@ def test_the_flush_reports_and_labels_each_payment_once():
     assert [r["defect_class"] for r in labels] == ["status-report-missing"] * 2 + [None, None]
     assert all(r["defect_layer"] == "reporting" and r["origin"] == ORG for r in labels[:2])
     # The reports of PAY-1 and 2 are missing. PAY-3 (only its SCHD at the first flush) and PAY-4,
-    # scheduled and left SCHD, are schd-missing's only. PAY-3, reported at the first flush, is not
-    # reported again.
+    # scheduled and left SCHD, are schd-missing's only. PAY-3, drawn at the first flush, is not
+    # drawn nor labelled again; its cancellation, later, is sent at the second.
     lines = store.records("pcm/payment-status/")
-    assert [(l["report"]["paymentId"], l["report"]["paymentStatus"]) for l in lines] == [("PAY-3", "SCHD"),
-                                                                                         ("PAY-4", "SCHD")]
-    assert flushed["status_reports_written"] == 2
+    assert [(l["report"]["paymentId"], l["report"]["paymentStatus"]) for l in lines] == [
+        ("PAY-3", "SCHD"), ("PAY-3", "CANC"), ("PAY-4", "SCHD")]
+    assert flushed["status_reports_written"] == 3
 
 
 def test_a_clean_flush_writes_every_report():
@@ -169,3 +169,37 @@ def test_a_clean_flush_writes_every_report():
     labels = [r for r in store.records("labels/") if r["route"] == "payment-status"]
     assert len(labels) == 4 and all(r["defect_class"] is None for r in labels)
 
+
+
+def _flushes(rates: dict, steps: list[tuple[list[dict], str]]) -> MemoryStore:
+    """Flushes over a transmitter whose events grow: (events so far, query of the flush)."""
+    events, store = [], MemoryStore()
+    app = create_app(httpx2.ASGITransport(app=fake_transmitter(events)), seed=42, rates=rates,
+                     sink=LabelSink(store, run_id="r"), flush_seconds=3600, clock=lambda: NOW)
+    with TestClient(app) as client:
+        for now, query in steps:
+            events[:] = now
+            assert client.post(f"/_proxy/flush{query}").status_code == 200
+    return store
+
+
+def test_a_flush_during_the_walk_holds_the_pending_payments():
+    """?final=false sends the payments already final and holds PAY-3, scheduled: drawn at the
+    last flush, once cancelled, so a class that needs its reason can apply."""
+    zero = {d.id: 0.0 for d in STATUS_CATALOGUE}
+    store = _flushes(parse_rates(json.dumps(zero)), [(EVENTS[:3], "?final=false"), (EVENTS, "")])
+    sent = [(l["report"]["paymentId"], l["report"]["paymentStatus"]) for l in store.records("pcm/payment-status/")]
+    assert sent == [("PAY-1", "ACSC"), ("PAY-2", "RJCT"), ("PAY-3", "SCHD"), ("PAY-3", "CANC"), ("PAY-4", "SCHD")]
+    labels = [r["interaction_id"] for r in store.records("labels/") if r["route"] == "payment-status"]
+    assert labels == ["payment-status:PAY-1", "payment-status:PAY-2", "payment-status:PAY-3", "payment-status:PAY-4"]
+
+
+def test_later_events_keep_the_payments_class():
+    """PAY-3 drawn payment-type-mismatch at the first flush: its cancellation, sent later, has the
+    other type too."""
+    rates = parse_rates(json.dumps({**{d.id: 0.0 for d in STATUS_CATALOGUE}, "payment-type-mismatch": 1.0}))
+    store = _flushes(rates, [(EVENTS[:3], ""), (EVENTS, "")])
+    pay3 = [l["report"] for l in store.records("pcm/payment-status/") if l["report"]["paymentId"] == "PAY-3"]
+    assert [(r["paymentStatus"], r["paymentType"]) for r in pay3] == [("SCHD", "IMMEDIATE"), ("CANC", "IMMEDIATE")]
+    labels = [r for r in store.records("labels/") if r["interaction_id"] == "payment-status:PAY-3"]
+    assert [r["defect_class"] for r in labels] == ["payment-type-mismatch"]

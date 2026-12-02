@@ -28,7 +28,7 @@ from .caller import is_jwt, origin as origin_of
 from .catalogue import Context, Exchange, route_of
 from .jws import Signer, decode, is_signed, strip
 from .labels import LabelSink
-from .limits import LimitDefects
+from .limits import JSON_ERROR, LimitDefects
 from .payment_defects import SETTLEMENT, Memory, settlement_follow_up
 from .selection import choose, request_key
 from .status_reports import PATH as STATUS_PATH, ROUTE as STATUS_ROUTE, choose as choose_status, payments_of, reported
@@ -51,7 +51,10 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
     # reports (status_reports.py), written on POST /_proxy/flush.
     reports = LabelSink(sink.store, sink.run_id, sink.max_buffer, kind="pcm/server")
     status_reports = LabelSink(sink.store, sink.run_id, sink.max_buffer, kind="pcm/payment-status")
-    reported_payments: dict[str, int] = {}  # paymentId -> its order in the run
+    reported_payments: dict[str, int] = {}  # paymentId -> its order in the run (drawn)
+    # paymentId -> (its class or None, how many of its events were sent): later events of a
+    # payment already drawn are sent at the next flush (a SCHD's cancellation).
+    drawn_payments: dict[str, tuple[Any, int]] = {}
     # The payments the proxy made up (a payment class's 201: the transmitter knows nothing of them),
     # as the events a holder that accepted them would record: reported like the others, so a
     # business defect is not a reporting one too (as a changed message is signed again).
@@ -157,11 +160,37 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         except ValueError:
             return None
 
+    def gateway_timeout(request: Request, route: str | None) -> Response:
+        """The transmitter did not answer in time: 504, as the manual asks of a gateway, in the
+        specs' error envelope (GatewayTimeout), labelled with no defect: the proxy did not
+        choose it."""
+        now = datetime.now(timezone.utc)
+        interaction = request.headers.get("x-fapi-interaction-id")
+        meta = {"requestDateTime": now.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        if route and route.startswith("accounts."):
+            meta = {"totalRecords": 1, "totalPages": 1, **meta}
+        title = "A requisição não foi atendida dentro do tempo limite estabelecido"
+        body = {"errors": [{"code": "GATEWAY_TIMEOUT", "title": "Gateway Timeout", "detail": title + "."}], "meta": meta}
+        headers = {"content-type": JSON_ERROR} | ({"x-fapi-interaction-id": interaction} if interaction else {})
+        if request.url.path.startswith("/open-banking/"):
+            counters["exchanges"] += 1
+            if sink.add({"run_id": sink.run_id, "ts": now.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                         "interaction_id": interaction, "method": request.method, "path": request.url.path,
+                         "route": route, "query": request.url.query or None, "consent": None,
+                         "origin": origin_of(request.headers), "upstream_status": None, "status": 504, "seed": seed,
+                         "defect_class": None, "defect_layer": None, "defect_variant": None,
+                         "defect_target": None, "defect_detail": None}):
+                asyncio.create_task(sink.aflush())
+        return Response(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(), 504, headers)
+
     async def proxy(request: Request) -> Response:
         await learn_parties()
         body = await request.body()
-        upstream_response = await forward(request, body)
         route = route_of(request.method, request.url.path)
+        try:
+            upstream_response = await forward(request, body)
+        except httpx2.TimeoutException:
+            return gateway_timeout(request, route)
         if request.method == "GET" and request.url.path == "/mock/seed" and upstream_response.status_code == 200:
             learn_from(parse(upstream_response))
         if not request.url.path.startswith("/open-banking/"):
@@ -251,10 +280,23 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
                              "labels_written": sink.written, "reports_prefix": reports.prefix,
                              "reports_written": reports.written, **counters})
 
-    async def report_statuses() -> None:
-        """The payment status reports of the payments not reported yet (status_reports.py): each
-        payment once, with its draw and its label."""
-        response = await client.get("/mock/payment-status-events")
+    def send(payment, out, now) -> None:
+        for report, sent in zip(out.reports, out.sent_at):
+            status_reports.add({"run_id": sink.run_id,
+                                "sent_at": sent.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
+                                "report": report})
+
+    async def report_statuses(final: bool = True) -> None:
+        """The payment status reports (status_reports.py). A payment is drawn once, when it can no
+        longer change class: at its final status, or at a final flush (the walk's last) for one
+        still pending, which a flush that is not final holds back. Its label is written then.
+        Events of a payment already drawn are sent at the next flush: left out if it was drawn
+        `status-report-missing`, with the other type if `payment-type-mismatch`, as they are
+        otherwise (decision 63)."""
+        try:
+            response = await client.get("/mock/payment-status-events")
+        except httpx2.TransportError:  # the transmitter is down or slow: the next flush reports them
+            return
         if response.status_code != 200:
             return
         now = clock()
@@ -262,16 +304,27 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         # recorded them in, so a payment's ordinal, and its draw, do not hang on its random id.
         events = sorted(response.json().get("events", []) + synthetic_events, key=lambda e: e["eventDateTime"])
         for payment in payments_of(events):
-            if payment.payment_id in reported_payments:
+            if payment.payment_id in drawn_payments:
+                defect, sent = drawn_payments[payment.payment_id]
+                later = payment.events[sent:]
+                if later:
+                    drawn_payments[payment.payment_id] = (defect, len(payment.events))
+                    if not (defect and defect.id == "status-report-missing"):
+                        out = reported(type(payment)(payment.payment_id, later), now, None, None)
+                        if defect and defect.id == "payment-type-mismatch":
+                            other = "IMMEDIATE" if payment.scheduled else "SCHEDULED"
+                            for report in out.reports:
+                                report["paymentType"] = other
+                        send(payment, out, now)
                 continue
+            if payment.final is None and not final:
+                continue  # pending: drawn once it is final, or at the walk's last flush
             ordinal = reported_payments[payment.payment_id] = len(reported_payments) + 1
             chosen = choose_status(seed, rates, payment, ordinal)
             defect, rng = chosen if chosen else (None, None)
+            drawn_payments[payment.payment_id] = (defect, len(payment.events))
             out = reported(payment, now, defect, rng)
-            for report, sent in zip(out.reports, out.sent_at):
-                status_reports.add({"run_id": sink.run_id,
-                                    "sent_at": sent.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
-                                    "report": report})
+            send(payment, out, now)
             counters["status_payments"] += 1
             counters["defects"] += defect is not None
             first = payment.events[0]
@@ -285,7 +338,8 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
             })
 
     async def flush(request: Request) -> Response:
-        await report_statuses()
+        # ?final=false: a flush during the walk, which holds back the payments still pending.
+        await report_statuses(final=request.query_params.get("final", "true").lower() != "false")
         await sink.aflush()
         await reports.aflush()
         await status_reports.aflush()

@@ -16,7 +16,7 @@ from .signatures import JWT, Messages, decode
 from .spec import Spec, spec_for
 from .auth import consent_of
 from .telemetry import Parties, PaymentsMemory, client_record
-from .walk import HttpClient, Walker
+from .walk import TIMEOUT, HttpClient, Walker
 
 
 def new_run_id() -> str:
@@ -40,6 +40,13 @@ def _now() -> str:
 
 def result_record(run_id: str, walk_id: str, seq: int, spec: Spec, ex: Exchange,
                   messages: Messages | None = None) -> dict[str, Any]:
+    if ex.status == TIMEOUT and not ex.headers:
+        # The client gave up: no response to judge (decision 63).
+        op = spec.operation(ex.method, ex.path)
+        return {"run_id": run_id, "walk_id": walk_id, "seq": seq, "ts": _now(), "interaction_id": ex.interaction_id,
+                "method": ex.method, "path": ex.path, "query": ex.query or None, "api": spec.name,
+                "operation": op.id if op else None, "status": ex.status, "verdict": "skip", "rules": [],
+                "findings": []}
     op, findings = check(spec, ex, messages)
     rules = sorted({f.rule for f in findings})
     severities = {f.severity for f in findings}

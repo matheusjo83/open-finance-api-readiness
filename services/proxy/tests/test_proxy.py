@@ -298,3 +298,41 @@ def test_the_server_organisation_follows_the_transmitter_listing(transmitter):
         test_client.post("/_proxy/flush")
     reports = [r["report"] for r in store.records("pcm/server/")]
     assert [r["serverOrgId"] for r in reports] == [before["organisationId"], organisation]
+
+
+class _SlowTransmitter(httpx2.AsyncBaseTransport):
+    """A transmitter that never answers in time (httpx2 raises the client's timeout)."""
+
+    async def handle_async_request(self, request):
+        raise httpx2.ReadTimeout("read timed out", request=request)
+
+
+@pytest.mark.parametrize("path", ["/open-banking/accounts/v2/accounts", "/open-banking/consents/v3/consents/urn:x"])
+def test_a_transmitter_timeout_is_a_504(specs, path):
+    """The manual's gateway timeout: 504 in the specs' envelope, the interaction id echoed, the
+    exchange labelled with no defect and reported to the PCM with its status."""
+    store = MemoryStore()
+    app = create_app(_SlowTransmitter(), seed=42, rates=zero_rates(), sink=LabelSink(store, run_id="r"),
+                     flush_seconds=3600)
+    interaction = str(uuid.uuid4())
+    headers = {"x-fapi-interaction-id": interaction, "Authorization": "Bearer t"}
+    with TestClient(app) as client:
+        response = client.get(path, headers=headers)
+        client.post("/_proxy/flush")
+    assert response.status_code == 504 and response.headers["x-fapi-interaction-id"] == interaction
+    assert response.json()["errors"][0]["code"] == "GATEWAY_TIMEOUT"
+    validate(specs, "GET", path, headers, response)
+    label = next(r for r in store.records("labels/") if r["interaction_id"] == interaction)
+    assert label["status"] == 504 and label["upstream_status"] is None and label["defect_class"] is None
+    report = next(r["report"] for r in store.records("pcm/") if r["report"].get("fapiInteractionId") == interaction)
+    assert report["statusCode"] == 504
+
+
+def test_a_timeout_outside_open_finance_is_a_bare_504():
+    store = MemoryStore()
+    app = create_app(_SlowTransmitter(), seed=42, rates=zero_rates(), sink=LabelSink(store, run_id="r"),
+                     flush_seconds=3600)
+    with TestClient(app) as client:
+        assert client.get("/mock/seed").status_code == 504
+        client.post("/_proxy/flush")
+    assert [r for r in store.records("labels/") if r.get("path") == "/mock/seed"] == []
