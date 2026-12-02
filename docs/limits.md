@@ -12,7 +12,7 @@ make limits-smoke            # checks the last run
 
 ## A run
 
-`scripts/limits-run.sh` gives the limits proxy (`proxy-limits`) the seed and a run id of its own
+`make limits` (`ofar_ops limits-run`, decision 69) gives the limits proxy (`proxy-limits`) the seed and a run id of its own
 (`limits-s<seed>-<UTC time>`) and restarts the transmitter, so both start from zero counters: the
 load's origins are the same in every run, and the proxy's draw depends on the seed only. It waits
 until both Services answer from the new pods (the proxy's run id, the transmitter's instance in

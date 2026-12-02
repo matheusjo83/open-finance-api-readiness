@@ -718,7 +718,7 @@ def create_app(seed: int = 42, customers: int = 5, companies: int = 3,
 
     @app.get("/healthz")
     def healthz():
-        # The instance tells a fresh pod from the one it replaced (scripts/limits-run.sh).
+        # The instance tells a fresh pod from the one it replaced (ofar_ops limits-run).
         return {"status": "ok", "instance": instance}
 
     return app

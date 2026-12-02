@@ -1,0 +1,12 @@
+# Airflow image (make airflow-image): only what orchestration/Dockerfile copies.
+*
+!.cache/airflow/constraints.txt
+!orchestration/src/ofar_ops/
+!orchestration/dags/
+!infra/institutions.json
+!infra/k8s/validator.yaml
+!infra/k8s/limits-k6.yaml
+!infra/k6/limits.js
+!scripts/*_smoke.py
+!jobs/*/sparkapp.yaml
+**/__pycache__

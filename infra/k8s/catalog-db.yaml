@@ -1,5 +1,7 @@
 # Postgres for the Iceberg JDBC catalog. The Spark jobs connect to iceberg-catalog-rw.storage.svc;
 # Iceberg creates its catalog tables (iceberg_tables, iceberg_namespace_properties) on first use.
+# Airflow's metadata is a second database of the same Postgres, with a role of its own
+# (infra/k8s/airflow.yaml, decision 69).
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -23,3 +25,10 @@ spec:
       owner: iceberg
       secret:
         name: iceberg-catalog-owner
+  managed:
+    roles:
+      - name: airflow
+        ensure: present
+        login: true
+        passwordSecret:
+          name: airflow-db-owner

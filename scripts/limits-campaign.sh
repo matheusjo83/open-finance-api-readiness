@@ -17,7 +17,7 @@ for seed in $(seq 1 "$seeds"); do
   run_id="limits-s$seed-$name-$stamp"
   runs+=("$run_id")
   echo "=== $run_id"
-  scripts/limits-run.sh "$seed" "$run_id"
+  make --no-print-directory limits LIMITS_SEED="$seed" LIMITS_RUN_ID="$run_id"
   make --no-print-directory limits-smoke
   args='"--report", "'"$name-seed$seed"'", '
   if [ "$seed" -eq "$seeds" ]; then
