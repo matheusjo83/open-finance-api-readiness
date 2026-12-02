@@ -351,3 +351,13 @@ def test_the_institutions_profiles_are_valid_rates():
         parse_rates(json.dumps(rates) if rates else None)
     clean = parse_rates(json.dumps(profiles["clean"]))
     assert all(clean[d.id] == 0 for d in [*CATALOGUE, *STATUS_CATALOGUE])
+
+
+def test_payment_ids_are_read_from_any_message():
+    """What the proxy compares to tell a payment the client was never served (decision 66)."""
+    from defect_proxy.app import payment_ids
+
+    message = {"data": [{"paymentId": "PAY-1", "consentId": "c"}, {"paymentId": "PAY-2"}], "links": {}}
+    assert payment_ids(message) == {"PAY-1", "PAY-2"}
+    assert payment_ids({"data": {"paymentId": "PAY-3"}}) == {"PAY-3"} and payment_ids(None) == set()
+    assert payment_ids({"data": [{"consentId": "c"}]}) == set()

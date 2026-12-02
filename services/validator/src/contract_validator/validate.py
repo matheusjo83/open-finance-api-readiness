@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import collections
 import dataclasses
+from dataclasses import dataclass
 import json
 import uuid
 from datetime import datetime, timezone
@@ -39,14 +40,14 @@ def _now() -> str:
 
 
 def result_record(run_id: str, walk_id: str, seq: int, spec: Spec, ex: Exchange,
-                  messages: Messages | None = None) -> dict[str, Any]:
+                  messages: Messages | None = None, server_org_id: str | None = None) -> dict[str, Any]:
     if ex.status == TIMEOUT and not ex.headers:
         # The client gave up: no response to judge (decision 63).
         op = spec.operation(ex.method, ex.path)
         return {"run_id": run_id, "walk_id": walk_id, "seq": seq, "ts": _now(), "interaction_id": ex.interaction_id,
                 "method": ex.method, "path": ex.path, "query": ex.query or None, "api": spec.name,
                 "operation": op.id if op else None, "status": ex.status, "verdict": "skip", "rules": [],
-                "findings": []}
+                "findings": [], "server_org_id": server_org_id}
     op, findings = check(spec, ex, messages)
     rules = sorted({f.rule for f in findings})
     severities = {f.severity for f in findings}
@@ -56,6 +57,8 @@ def result_record(run_id: str, walk_id: str, seq: int, spec: Spec, ex: Exchange,
         "api": spec.name, "operation": op.id if op else None, "status": ex.status,
         "verdict": "fail" if "error" in severities else "warn" if severities else "pass",
         "rules": rules, "findings": [f.as_dict() for f in findings],
+        # The institution the exchange was with (decision 66).
+        "server_org_id": server_org_id,
     }
 
 
@@ -68,7 +71,8 @@ def message(body: bytes | None, content_type: str) -> str | None:
     return json.dumps(payload, ensure_ascii=False) if payload is not None else None
 
 
-def exchange_record(run_id: str, walk_id: str, seq: int, ex: Exchange, operation: str | None) -> dict[str, Any]:
+def exchange_record(run_id: str, walk_id: str, seq: int, ex: Exchange, operation: str | None,
+                    server_org_id: str | None = None) -> dict[str, Any]:
     return {
         "run_id": run_id, "walk_id": walk_id, "seq": seq, "ts": _now(), "interaction_id": ex.interaction_id,
         "method": ex.method, "path": ex.path, "query": ex.query or None, "operation": operation,
@@ -80,15 +84,28 @@ def exchange_record(run_id: str, walk_id: str, seq: int, ex: Exchange, operation
         "response_body": ex.body.decode("utf-8", errors="replace") if ex.body else None,
         "request_message": message(ex.request_body, ex.request_headers.get("content-type", "")),
         "response_message": message(ex.body, ex.content_type),
+        "server_org_id": server_org_id,
     }
 
 
-def run(client: HttpClient, specs: list[Spec], store: Store, run_id: str | None = None,
-        walker: Walker | None = None, parties: Parties = Parties()) -> dict[str, Any]:
-    run_id = proxy_run_id(client) or run_id or new_run_id()
+class RunMismatch(RuntimeError):
+    """An institution's proxy writes its labels to another run than the walk's."""
+
+
+@dataclass
+class Target:
+    """One institution's walk (decision 66): its walker (the Open Finance APIs, through its
+    gateway) and its defect proxy (`internal`: the run id, GET /mock/seed, the flush)."""
+
+    walker: Walker
+    internal: HttpClient
+    name: str | None = None
+
+
+def _walk(target: Target, specs: list[Spec], store: Store, run_id: str, parties: Parties) -> dict[str, Any]:
+    walker = target.walker
     # The receiver, reported as the clientOrgId: the run's own on the stand-in path (sent on
     # every call), the organisation of the walk's certificate through the gateway.
-    walker = walker or Walker(client)
     parties = dataclasses.replace(parties, client_org_id=walker.auth.receiver(run_id))
     walk_id = uuid.uuid4().hex[:8]
     results = PartWriter(store, f"contract/run={run_id}/", walk_id)
@@ -106,9 +123,9 @@ def run(client: HttpClient, specs: list[Spec], store: Store, run_id: str | None 
         if organisation and parties.server_org_id != organisation:
             parties = dataclasses.replace(parties, server_org_id=organisation)
         seq += 1
-        record = result_record(run_id, walk_id, seq, spec, ex, walker.messages)
+        record = result_record(run_id, walk_id, seq, spec, ex, walker.messages, organisation)
         results.add(record)
-        exchanges.add(exchange_record(run_id, walk_id, seq, ex, record["operation"]))
+        exchanges.add(exchange_record(run_id, walk_id, seq, ex, record["operation"], organisation))
         telemetry = client_record(run_id, walk_id, spec, ex, parties, memory)
         if telemetry is not None:
             reports.add(telemetry)
@@ -117,10 +134,34 @@ def run(client: HttpClient, specs: list[Spec], store: Store, run_id: str | None 
     results.flush()
     exchanges.flush()
     reports.flush()
+    return {"institution": target.name, "walk_id": walk_id, "server_org_id": walker.organisation,
+            "exchanges": results.written, "pcm_reports": reports.written, "verdicts": verdicts, "by_rule": by_rule}
+
+
+def run_institutions(targets: list[Target], specs: list[Spec], store: Store, run_id: str | None = None,
+                     parties: Parties = Parties()) -> dict[str, Any]:
+    """One run, a walk per institution (decision 66). The run id is the first proxy's (or the one
+    given, or a new one); every other proxy must write its labels to the same run."""
+    run_id = proxy_run_id(targets[0].internal) or run_id or new_run_id()
+    for target in targets[1:]:
+        theirs = proxy_run_id(target.internal)
+        if theirs is not None and theirs != run_id:
+            raise RunMismatch(f"{target.name}: its proxy writes to run {theirs}, the walk to {run_id}")
+    walks = [_walk(target, specs, store, run_id, parties) for target in targets]
+    verdicts = sum((w["verdicts"] for w in walks), collections.Counter())
+    by_rule = sum((w["by_rule"] for w in walks), collections.Counter())
     return {
-        "run_id": run_id, "walk_id": walk_id, "exchanges": results.written,
+        "run_id": run_id, "walk_id": walks[0]["walk_id"], "exchanges": sum(w["exchanges"] for w in walks),
         "results": f"contract/run={run_id}/", "exchange_log": f"exchanges/run={run_id}/",
-        "pcm_reports": reports.written, "telemetry": f"pcm/client/run={run_id}/",
+        "pcm_reports": sum(w["pcm_reports"] for w in walks), "telemetry": f"pcm/client/run={run_id}/",
         "verdicts": dict(sorted(verdicts.items())),
         "by_rule": {rule: by_rule[rule] for rule in RULES if by_rule[rule]},
+        "walks": [{k: w[k] for k in ("institution", "walk_id", "server_org_id", "exchanges", "pcm_reports")}
+                  | {"verdicts": dict(sorted(w["verdicts"].items()))} for w in walks],
     }
+
+
+def run(client: HttpClient, specs: list[Spec], store: Store, run_id: str | None = None,
+        walker: Walker | None = None, parties: Parties = Parties()) -> dict[str, Any]:
+    """One institution: `client` is its proxy (and its APIs, on the stand-in path)."""
+    return run_institutions([Target(walker or Walker(client), client)], specs, store, run_id, parties)

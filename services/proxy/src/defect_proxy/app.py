@@ -13,6 +13,7 @@ import collections
 import contextlib
 import dataclasses
 import json
+import re
 import uuid
 from datetime import datetime, timezone
 from typing import Any
@@ -42,6 +43,14 @@ def new_run_id() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
 
 
+PAYMENT_ID = re.compile(r'"paymentId":\s*"([^"]+)"')
+
+
+def payment_ids(document: Any) -> set[str]:
+    """Every paymentId in a message or body (as served or as the transmitter answered)."""
+    return set(PAYMENT_ID.findall(json.dumps(document))) if document is not None else set()
+
+
 def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict[str, float], sink: LabelSink,
                flush_seconds: float = 5.0, parties: Parties = Parties(),
                clock=lambda: datetime.now(timezone.utc), signer: Signer | None = None) -> Starlette:
@@ -55,6 +64,11 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
     # paymentId -> (its class or None, how many of its events were sent): later events of a
     # payment already drawn are sent at the next flush (a SCHD's cancellation).
     drawn_payments: dict[str, tuple[Any, int]] = {}
+    # The paymentIds of the transmitter's answers and of those served to the client: a payment the
+    # client was never served (a contract defect took its id out of the 201) gets no reporting
+    # class, as the receiver could not tell its reports are missing (decision 66).
+    upstream_payment_ids: set[str] = set()
+    served_payment_ids: set[str] = set()
     # The payments the proxy made up (a payment class's 201: the transmitter knows nothing of them),
     # as the events a holder that accepted them would record: reported like the others, so a
     # business defect is not a reporting one too (as a changed message is signed again).
@@ -179,7 +193,8 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
                          "route": route, "query": request.url.query or None, "consent": None,
                          "origin": origin_of(request.headers), "upstream_status": None, "status": 504, "seed": seed,
                          "defect_class": None, "defect_layer": None, "defect_variant": None,
-                         "defect_target": None, "defect_detail": None}):
+                         "defect_target": None, "defect_detail": None,
+                         "server_org_id": current.get("parties", parties).server_org_id}):
                 asyncio.create_task(sink.aflush())
         return Response(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode(), 504, headers)
 
@@ -211,6 +226,8 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
             request_message=(strip(decode(body) or {}) or None) if is_signed(request.headers.get("content-type")) else None,
             memory=memory,
         )
+        if route and route.startswith("payments"):
+            upstream_payment_ids.update(payment_ids(ex.message if ex.message is not None else ex.body))
         origin = origin_of(request.headers)
         if is_jwt(ex.token) and ex.consent and 200 <= ex.upstream_status < 300:
             tokens[ex.consent] = ex.token
@@ -245,6 +262,8 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
             "defect_variant": injection.variant if injection else None,
             "defect_target": injection.target if injection else None,
             "defect_detail": injection.detail if injection else None,
+            # The institution (decision 66): the transmitter's organisation, from its seed.
+            "server_org_id": current.get("parties", parties).server_org_id,
         }
         if sink.add(record):
             asyncio.create_task(sink.aflush())
@@ -261,6 +280,8 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
                     "paymentType": "SCHEDULED" if scheduled else "IMMEDIATE",
                     "eventDateTime": clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
         memory.observe(ex, request_key(seed, ex, occurrences[key]), rates.get(SETTLEMENT.id, 0.0))
+        if route and route.startswith("payments"):
+            served_payment_ids.update(payment_ids(ex.message if ex.message is not None else ex.body))
 
         if defect is None and ex.status == upstream_response.status_code:
             return Response(upstream_response.content, upstream_response.status_code, ex.headers)
@@ -320,7 +341,8 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
             if payment.final is None and not final:
                 continue  # pending: drawn once it is final, or at the walk's last flush
             ordinal = reported_payments[payment.payment_id] = len(reported_payments) + 1
-            chosen = choose_status(seed, rates, payment, ordinal)
+            hidden = payment.payment_id in upstream_payment_ids and payment.payment_id not in served_payment_ids
+            chosen = None if hidden else choose_status(seed, rates, payment, ordinal)
             defect, rng = chosen if chosen else (None, None)
             drawn_payments[payment.payment_id] = (defect, len(payment.events))
             out = reported(payment, now, defect, rng)
@@ -335,11 +357,16 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
                 "upstream_status": None, "status": None, "seed": seed,
                 "defect_class": defect.id if defect else None, "defect_layer": defect.layer if defect else None,
                 "defect_variant": out.variant, "defect_target": out.target, "defect_detail": out.detail,
+                "server_org_id": current.get("parties", parties).server_org_id,
             })
 
     async def flush(request: Request) -> Response:
         # ?final=false: a flush during the walk, which holds back the payments still pending.
-        await report_statuses(final=request.query_params.get("final", "true").lower() != "false")
+        # ?statuses=false: the labels and the PCM reports only, not the payment status reports
+        # (a smoke's flush: the transmitter may still hold a past walk's payments, which would
+        # land in this run; decision 66).
+        if request.query_params.get("statuses", "true").lower() != "false":
+            await report_statuses(final=request.query_params.get("final", "true").lower() != "false")
         await sink.aflush()
         await reports.aflush()
         await status_reports.aflush()

@@ -87,7 +87,8 @@ for customer in seed["body"]["customers"]:
 for consent in seed["body"]["customers"][0]["consents"][1:]:
     sent.append(call(f"{ACCOUNTS}/accounts", consent)[1]["interaction"])
 
-_, flushed = call("/_proxy/flush", method="POST")
+# Not the payment status reports: the transmitter may still hold a past walk's payments (decision 66).
+_, flushed = call("/_proxy/flush?statuses=false", method="POST")
 prefix = flushed["body"]["labels_prefix"]
 s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name=os.environ.get("AWS_REGION"),
                   aws_access_key_id=os.environ["S3_ACCESS_KEY_ID"],

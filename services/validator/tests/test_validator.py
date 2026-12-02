@@ -299,3 +299,76 @@ def test_a_call_the_client_gives_up_on_is_a_408(specs, signing):
     assert report["statusCode"] == 408 and "errorCodes" not in report.get("additionalInfo", {})
     # The walk went on: every other result passes, as on a clean run.
     assert summary["verdicts"] == {"pass": len(results) - 1, "skip": 1}
+
+
+def _stack(signing, run_id: str):
+    import httpx2
+    from starlette.testclient import TestClient
+
+    from defect_proxy.app import create_app as create_proxy
+    from defect_proxy.labels import LabelSink
+    from defect_proxy.labels import MemoryStore as LabelStore
+
+    from .conftest import make_transmitter, proxy_signer
+
+    labels = LabelStore()
+    proxy = create_proxy(httpx2.ASGITransport(app=make_transmitter(signing)), seed=42, rates=zero_rates(),
+                         sink=LabelSink(labels, run_id=run_id), flush_seconds=3600, signer=proxy_signer(signing))
+    return TestClient(proxy), labels
+
+
+def test_one_run_walks_every_institution(specs, signing):
+    """Decision 66: a walk per institution, in one run; every record names its institution, and
+    each proxy's labels too."""
+    from contract_validator.validate import Target, run_institutions
+
+    from .conftest import make_walker
+
+    (a, labels_a), (b, labels_b) = _stack(signing, "r1"), _stack(signing, "r1")
+    store = MemoryStore()
+    with a, b:
+        summary = run_institutions([Target(make_walker(a, signing), a, "alfa"), Target(make_walker(b, signing), b, "beta")],
+                                   specs, store)
+        a.post("/_proxy/flush"), b.post("/_proxy/flush")
+    walks = summary["walks"]
+    assert [w["institution"] for w in walks] == ["alfa", "beta"] and walks[0]["walk_id"] != walks[1]["walk_id"]
+    assert summary["run_id"] == "r1" and summary["exchanges"] == sum(w["exchanges"] for w in walks) > 0
+    for prefix in ("contract/", "exchanges/"):
+        records = store.records(prefix)
+        assert {r["walk_id"] for r in records} == {w["walk_id"] for w in walks}
+        assert all(r["server_org_id"] == walks[0]["server_org_id"] for r in records) and walks[0]["server_org_id"]
+    for labels in (labels_a, labels_b):
+        assert all(r["server_org_id"] == walks[0]["server_org_id"] for r in labels.records("labels/"))
+
+
+def test_a_proxy_on_another_run_stops_the_walk(specs, signing):
+    from contract_validator.validate import RunMismatch, Target, run_institutions
+
+    from .conftest import make_walker
+
+    (a, _), (b, _) = _stack(signing, "r1"), _stack(signing, "r2")
+    with a, b, pytest.raises(RunMismatch):
+        run_institutions([Target(make_walker(a, signing), a, "alfa"), Target(make_walker(b, signing), b, "beta")],
+                         specs, MemoryStore())
+
+
+def test_the_directory_gives_each_institution_its_realm_gateway_and_proxy():
+    from contract_validator import directory
+
+    def org(name, org_id, servers, stand_in=None):
+        out = {"OrganisationId": org_id, "Status": "Active", "OrganisationName": name, "AuthorisationServers": servers}
+        return out | ({"OfarStandIn": stand_in} if stand_in else {})
+
+    server = {"Status": "Active", "Issuer": "https://keycloak.security.svc/realms/ofb-beta", "ApiResources": [
+        {"ApiFamilyType": "consents", "ApiDiscoveryEndpoints": [
+            {"ApiEndpoint": "https://gateway-beta.security.svc:8443/open-banking/consents/v3/consents"}]},
+        {"ApiFamilyType": "accounts", "ApiDiscoveryEndpoints": [
+            {"ApiEndpoint": "https://gateway-beta.security.svc:8443/open-banking/accounts/v2/accounts"}]}]}
+    listed = directory.institutions([
+        org("Beta", "b", [server], {"slug": "beta", "proxy": "http://proxy-beta.ofb.svc"}),
+        org("Receiver", "r", []),
+        org("Retired", "x", [server | {"Status": "Inactive"}], {"slug": "x", "proxy": "http://x"})])
+    assert listed == [directory.Institution(name="Beta", organisation_id="b", slug="beta",
+                                            issuer="https://keycloak.security.svc/realms/ofb-beta",
+                                            base="https://gateway-beta.security.svc:8443",
+                                            internal="http://proxy-beta.ofb.svc")]

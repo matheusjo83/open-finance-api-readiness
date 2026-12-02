@@ -440,8 +440,8 @@ validator-image: cluster specs
 # starts afresh first: its monthly limits count per receiver (decision 50). Needs auth-deploy.
 validate: validator-image
 	kubectl -n ofb delete job contract-validator --ignore-not-found --wait
-	kubectl -n ofb rollout restart deployment/transmitter
-	kubectl -n ofb rollout status deployment/transmitter --timeout=3m
+	@# Fresh transmitters, every institution's proxy on the walk's run (decision 66).
+	scripts/align-institutions.sh
 	kubectl apply -f infra/k8s/validator.yaml
 	scripts/wait-job.sh ofb contract-validator 900
 
@@ -583,7 +583,7 @@ STATUS_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-inte
 status-campaign:
 	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),payment-status-$$(date -u +%Y%m%d))" '$(STATUS_RATES)'
 
-up: platform image transmitter-deploy proxy-deploy auth-deploy
+up: platform image transmitter-deploy proxy-deploy auth-deploy institutions-apply
 
 # Writes an Iceberg table to SeaweedFS through the Postgres catalog and reads it back.
 smoke:

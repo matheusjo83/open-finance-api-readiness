@@ -34,6 +34,8 @@ LABEL_SCHEMA = T.StructType([
     T.StructField("status", T.IntegerType()), T.StructField("seed", T.LongType()),
     T.StructField("defect_class", S), T.StructField("defect_layer", S), T.StructField("defect_variant", S),
     T.StructField("defect_target", S), T.StructField("defect_detail", S),
+    # The institution (decision 66); null in the runs of v3.
+    T.StructField("server_org_id", S),
 ])
 
 

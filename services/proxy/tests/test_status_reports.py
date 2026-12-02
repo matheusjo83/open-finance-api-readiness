@@ -203,3 +203,12 @@ def test_later_events_keep_the_payments_class():
     assert [(r["paymentStatus"], r["paymentType"]) for r in pay3] == [("SCHD", "IMMEDIATE"), ("CANC", "IMMEDIATE")]
     labels = [r for r in store.records("labels/") if r["interaction_id"] == "payment-status:PAY-3"]
     assert [r["defect_class"] for r in labels] == ["payment-type-mismatch"]
+
+
+def test_a_smokes_flush_reports_no_payment_status():
+    """?statuses=false (decision 66): a smoke's flush writes the labels, not the transmitter's
+    payments, which may be a past walk's; the next flush reports them."""
+    store = _flushes(parse_rates(json.dumps({d.id: 0.0 for d in STATUS_CATALOGUE})),
+                     [(EVENTS, "?statuses=false")])
+    assert store.records("pcm/payment-status/") == []
+    assert [r for r in store.records("labels/") if r["route"] == "payment-status"] == []

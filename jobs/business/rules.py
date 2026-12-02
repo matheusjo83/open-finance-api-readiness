@@ -83,6 +83,8 @@ EXCHANGE_SCHEMA = T.StructType([
     T.StructField("response_headers", T.MapType(S, S)), T.StructField("response_body", S),
     # The Payments API's signed messages, decoded (unchecked) by the validator.
     T.StructField("request_message", S), T.StructField("response_message", S),
+    # The institution (decision 66); null in the runs of v3.
+    T.StructField("server_org_id", S),
 ])
 FINDING = T.StructType([T.StructField(n, S) for n in ("rule", "severity", "pointer", "message")])
 CONTRACT_SCHEMA = T.StructType([
@@ -91,6 +93,7 @@ CONTRACT_SCHEMA = T.StructType([
     T.StructField("path", S), T.StructField("query", S), T.StructField("api", S),
     T.StructField("operation", S), T.StructField("status", T.IntegerType()), T.StructField("verdict", S),
     T.StructField("rules", T.ArrayType(S)), T.StructField("findings", T.ArrayType(FINDING)),
+    T.StructField("server_org_id", S),
 ])
 CHECK_COLUMNS = ["run_id", "walk_id", "seq", "interaction_id", "operation", "rule", "outcome", "pointer", "detail"]
 

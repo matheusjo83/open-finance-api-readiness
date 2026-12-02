@@ -1,9 +1,9 @@
 # Several institutions
 
 Backlog item 22 (v4.0.0, decision 65): the receiver against several transmitting institutions,
-found through a stand-in of the Open Finance Brasil Directory. This page is stage 1: the
-institutions, their realms and deployments, and the Directory. The walk still calls the first
-institution only; stage 2 makes it read the Directory.
+found through a stand-in of the Open Finance Brasil Directory. Stage 1: the institutions, their
+realms and deployments, and the Directory. Stage 2 ([below](#the-walk-through-the-directory)):
+the walk reads the Directory and walks every institution in one run.
 
 ## The institutions
 
@@ -59,6 +59,26 @@ listing (https://data.directory.openbankingbrasil.org.br/participants, read on 2
 It lists the institutions deployed (`INSTITUTIONS=ci`: `alfa` and `beta`; `all`: the three).
 No software statements and no dynamic client registration: the walk's client is made in each
 realm beforehand.
+
+## The walk through the Directory
+
+With `DIRECTORY` set (the validator's Job: `http://directory.ofb.svc`), the walk reads
+`/participants` and, for each organisation with an active authorisation server, walks that
+institution (decision 66):
+
+- it logs in to the institution's realm (its `Issuer`), with the same client `ofar-walker` and
+  certificate, and makes the customers' users there;
+- it calls the APIs at the base of the institution's `ApiDiscoveryEndpoints` (its gateway's door
+  to its proxy), and checks the signed messages against the Directory's keys;
+- it reads the run, the seed listing and the flush from the institution's defect proxy, given by
+  the stand-in's own field `OfarStandIn` (not the real Directory's).
+
+One run, a walk per institution (each with its `walk_id`). The run id is the first proxy's:
+`make validate` (`scripts/align-institutions.sh`) restarts every institution's transmitter and
+gives the other proxies that run id when theirs differs; the walk stops if a proxy writes to
+another run. Every exchange, contract result and label carries the institution's organisation
+(`server_org_id`), and the PCM reports carry it as `serverOrgId`. Without `DIRECTORY`, the walk
+is v3's: one institution at `TARGET`, `ISSUER` and `INTERNAL` (the jobs' tests export runs so).
 
 ## Running it
 
