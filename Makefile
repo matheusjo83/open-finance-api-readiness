@@ -90,7 +90,7 @@ HELM_INSTALL := helm upgrade --install --wait --timeout 5m
 .PHONY: tools charts specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
   security-test security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
-  validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign payments-campaign reports \
+  validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign payments-campaign status-campaign reports \
   up smoke diagnose down
 
 tools: $(BIN)/kind $(BIN)/helm $(BIN)/kubectl
@@ -535,6 +535,14 @@ PAYMENTS_CUSTOMERS ?= 20
 PAYMENTS_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0, "broken-pagination": 0, "consent-not-enforced": 0, "transaction-outside-window": 0, "broken-extension-history": 0, "extension-not-reflected": 0, "permission-rule-ignored": 0, "wrong-permission-error": 0, "permissions-not-trimmed": 0, "pending-resource-served": 0, "multiple-approval-ignored": 0}
 payments-campaign:
 	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(PAYMENTS_CUSTOMERS)" "$(or $(REPORT_NAME),payments-$$(date -u +%Y%m%d))" '$(PAYMENTS_RATES)'
+
+# A payment status campaign: the same, with every response class off and the payment status
+# classes boosted where their payments are few (decision 62): a walk has one RJCT, one SCHD then
+# CANC and one SCHD left so, whatever its customers, so the rare classes grow with the seeds only.
+# Reported apart, like the focused campaign: the mix is artificial.
+STATUS_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0, "broken-pagination": 0, "consent-not-enforced": 0, "transaction-outside-window": 0, "broken-extension-history": 0, "extension-not-reflected": 0, "permission-rule-ignored": 0, "wrong-permission-error": 0, "permissions-not-trimmed": 0, "pending-resource-served": 0, "multiple-approval-ignored": 0, "bad-signature": 0, "wrong-claims": 0, "unsigned-response": 0, "idempotency-ignored": 0, "idempotency-conflict-accepted": 0, "payment-diverges-accepted": 0, "pending-approval-paid": 0, "consent-not-consumed": 0, "status-regression": 0, "cancellation-wrongly-accepted": 0, "settlement-not-reflected": 0, "status-report-missing": 0.05, "payment-type-mismatch": 0.05, "final-status-mismatch": 0.05, "reason-missing": 0.25, "schd-missing": 0.25, "status-report-late": 0.05, "status-report-discarded": 0.05, "invalid-reason-code": 0.25}
+status-campaign:
+	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),payment-status-$$(date -u +%Y%m%d))" '$(STATUS_RATES)'
 
 up: platform image transmitter-deploy proxy-deploy auth-deploy
 

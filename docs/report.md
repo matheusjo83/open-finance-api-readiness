@@ -82,6 +82,12 @@ For each defect seed 1..SEEDS, `make campaign` (`scripts/campaign.sh`):
 At the end it restores the defaults (seed 218, 5 customers, default rates). With 50 customers, a
 run has about 3,400 exchanges.
 
+`make status-campaign` runs the same steps with every response class off and the payment status
+classes on (`STATUS_RATES`, decision 62): 0.25 for `reason-missing`, `invalid-reason-code` and
+`schd-missing`, whose payments are few (a walk has one `RJCT`, one `SCHD` then `CANC` and one
+`SCHD` left so, whatever its customers), 0.05 for the other five. Its figures are in
+[status-report.md](status-report.md), apart from the reference ones like the focused campaign's.
+
 `make focused-campaign` runs the same steps with other rates for every run (`FOCUSED_RATES`,
 the proxy's `DEFECT_RATES`): the contract classes off, and the business classes boosted
 (`inconsistent-balance` 0.3, `broken-pagination` 0.25, `consent-not-enforced` 0.1,

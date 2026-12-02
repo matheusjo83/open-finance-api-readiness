@@ -75,6 +75,12 @@ boosted, measures each business rule on 11 to 499 cases: precision and condition
 at 100 % ([docs/focused-report.md](docs/focused-report.md)). Its mix is artificial, so it
 complements the reference figures above and does not replace them.
 
+The payment status reports (the holder's reports to the PCM's Payment Status API, v3.1.0) are
+measured per payment by a campaign of their own: twenty seeds, 180 payments, the eight classes
+boosted where their payments are few. The reporting layer flagged 61 payments, all defective,
+and found every one (precision and recall 100 % [94–100]; 5 to 10 cases per class,
+[docs/status-report.md](docs/status-report.md)).
+
 The operational layer is measured on generated histories: five seeds of 90 days, 11 endpoints,
 464,198 exchanges ([docs/operational-report.md](docs/operational-report.md)). Every verdict
 flags only units with a cause the requirements allow and finds every unit built for it:
@@ -254,8 +260,10 @@ variants and the detection report.
 validator's exchange log and contract results through S3A and leaves out what the contract layer
 failed. It applies one rule per business defect class: balance against transactions,
 pagination, consent enforcement, booking window, the renewals and the consent rules (the
-permission groups by a reading of its own, the accounts listed, multiple approvals). It writes bronze, silver and gold Iceberg
-tables in `lake.ofb`, partitioned by run.
+permission groups by a reading of its own, the accounts listed, multiple approvals), the
+payments, and the holder's payment status reports to the PCM against what the receiver saw of
+the same payments (missing, type, final status, reasons, SCHD, deadline, discard). It writes
+bronze, silver and gold Iceberg tables in `lake.ofb`, partitioned by run.
 
 ```bash
 make jobs-test        # business rules and report, local Spark over exported runs (needs Java 17)
@@ -266,7 +274,8 @@ See [docs/business-rules.md](docs/business-rules.md) for the rules, the gating a
 
 ## Detection report
 
-`jobs/report` joins one or more runs with the proxy's labels and measures each layer. It
+`jobs/report` joins one or more runs with the proxy's labels and measures each layer
+(contract, business, and reporting: the payment status reports, one unit per payment). It
 reports precision per layer and per rule, and strict and conditional recall per defect class
 (inconclusive counted apart), with 95 % Wilson intervals and a matrix of who found what. The
 results go to Iceberg tables (`lake.ofb.detection_*`) and to a Markdown report in
@@ -277,6 +286,7 @@ make report                                       # the proxy's current run
 make report-smoke                                 # the same, failing if an invariant breaks
 make campaign SEEDS=3 CUSTOMERS=50 REPORT_NAME=x  # one run per defect seed, reported together
 make focused-campaign REPORT_NAME=x  # the same, with the business defects boosted
+make status-campaign SEEDS=20 CUSTOMERS=5 COMPANIES=3 REPORT_NAME=x  # the payment status classes only
 ```
 
 See [docs/report.md](docs/report.md) for the metrics and
