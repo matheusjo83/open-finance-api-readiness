@@ -152,7 +152,9 @@ other two cover what the specs leave out:
   message without its claims, the spec read with `application/jwt` as JSON. A body that is not
   a JWS at all gets only `signature.valid`.
 
-A result's `verdict` is `fail` with at least one error, `warn` with warnings only, `pass` otherwise.
+A result's `verdict` is `fail` with at least one error, `warn` with warnings only, `pass` otherwise,
+and `skip` for a call the client gave up on (15 seconds): a 408 with no response to judge, kept
+in the exchange log and reported to the PCM, the walk going on (decision 63).
 
 Over the proxy's catalogue the contract layer is exact by construction. Every contract defect
 trips the rule meant for it. Business defects keep the response valid and trip nothing. Clean
@@ -182,7 +184,7 @@ Results:
 | `method`, `path`, `query` | The request |
 | `api`, `operation` | The spec (`accounts-2.4.2`) and its `operationId`, or null outside the spec |
 | `status` | What the validator got |
-| `verdict` | `pass`, `warn` or `fail` |
+| `verdict` | `pass`, `warn`, `fail`, or `skip` (a client timeout, 408) |
 | `rules` | The distinct rules that fired |
 | `findings` | `{rule, severity, pointer, message}`; `pointer` is a JSON pointer into the body, `header:<name>`, `status`, `content-type` or `operation` |
 

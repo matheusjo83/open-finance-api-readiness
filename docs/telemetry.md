@@ -104,7 +104,10 @@ reason (`statusReasonCode`: the payment's `rejectionReason.code`, the cancellati
 
 The transmitter keeps the record of the changes (`GET /mock/payment-status-events`, a stand-in);
 on `POST /_proxy/flush`, which the walk calls at its end, the defect proxy reads it and writes the
-reports of each payment not reported yet, with the reporting classes drawn on them
+reports of each payment not reported yet, and the changes since of those already reported, with
+the reporting classes drawn on them. A payment is drawn once it can no longer change class: at
+its final status, or at a final flush (the default; `?final=false` holds back the payments still
+pending, decision 63)
 ([defects.md](defects.md#reporting-classes)). `sent_at` is the simulated moment of sending: the
 flush's (never before the event), later for a late report. The deadline is 08:00 in Brasília of
 the day after the event's day in Brasília, and a report older than 7 days is discarded.
@@ -143,8 +146,9 @@ disagreements, the ones the walk meets; anything else fails.
 
 ## Limits
 
-- A call the client gives up on after 15 seconds should be reported with 408. The walk stops on
-  a timeout instead; no defect delays responses yet.
-- The proxy's upstream timeout is 10 seconds and gives a 500, not the 504 of the manual.
+- No defect delays responses yet. When one does: a call the client gives up on after 15 seconds
+  is kept as a 408 exchange, reported to the PCM with 408 and skipped by the contract layer, and
+  the walk goes on; the proxy answers 504 (GatewayTimeout, in the specs' envelope) when the
+  transmitter does not answer within its 10 seconds (decision 63).
 - The reports are written, not sent: the PCM's statuses (`PAIRED`, ...) are computed by the
   operational job from both sides (item 16).

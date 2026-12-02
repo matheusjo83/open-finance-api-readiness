@@ -42,11 +42,15 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Protocol
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
+import httpx2
+
 from .auth import CLIENT_TOKEN, CLIENT_TOKEN_RENEWED, StandIn  # noqa: F401 (re-exported)
 from .payments_walk import PaymentsWalk
 from .rules import Exchange
 from .signatures import JWT, Messages
 
+# A call the client gave up on (the client timeout): reported to the PCM as 408.
+TIMEOUT = 408
 ACCOUNTS = "/open-banking/accounts/v2"
 CONSENTS = "/open-banking/consents/v3"
 PERMISSIONS = ["ACCOUNTS_READ", "ACCOUNTS_BALANCES_READ", "ACCOUNTS_TRANSACTIONS_READ",
@@ -131,7 +135,15 @@ class Walker(PaymentsWalk):
             headers["content-type"], content = JWT, raw.encode()
         target = parts.path + (f"?{parts.query}" if parts.query else "")
         started, t0 = datetime.now(timezone.utc), time.perf_counter()
-        response = self.client.request(method, target, headers=headers, content=content)  # reads the whole body
+        try:
+            response = self.client.request(method, target, headers=headers, content=content)  # reads the whole body
+        except httpx2.TimeoutException:
+            # The client gave up (15 s in the cluster): the exchange is a 408, as the client
+            # reports it to the PCM (requirements.json `timeout`), and the walk goes on.
+            ex = Exchange(method=method, path=parts.path, query=parts.query, request_headers=headers,
+                          request_body=content, status=TIMEOUT, headers={}, body=b"", started=started,
+                          seconds=time.perf_counter() - t0)
+            return ex, None
         seconds = time.perf_counter() - t0
         ex = Exchange(method=method, path=parts.path, query=parts.query, request_headers=headers,
                       request_body=content, status=response.status_code,
