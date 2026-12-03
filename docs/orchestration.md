@@ -125,7 +125,9 @@ their variables.
 
 The platform job deploys Airflow (`make airflow-deploy`) and runs `make pipeline`. These replace
 the eight make steps from the validator to the limits job. The checks job runs the DAG and
-`ofar_ops` tests. Measured on PR #62 against main: the platform job went from 808 s to 793 s.
+`ofar_ops` tests. The jobs' reports are printed in their tasks' logs in Airflow, not in CI's step log. CI's
+`reports` artifact therefore carries every driver's log, the history's and the operational
+job's included (`make reports`). Measured on PR #62 against main: the platform job went from 808 s to 793 s.
 Airflow's deploy (93 s) is paid back by running the history beside the walk in the pipeline
 (403 s against 505 s for the old steps).
 

@@ -671,6 +671,10 @@ reports:
 	-kubectl -n ofb logs job/limits-k6 --all-containers > reports/logs/limits-k6.log
 	-kubectl -n spark logs business-rules-driver > reports/logs/business-rules.log
 	-kubectl -n spark logs detection-report-driver > reports/logs/detection-report.log
+	@# The history's and the operational job's: their report is no longer in CI's step log since
+	@# the steps run in Airflow (decision 69), only in the task's log there.
+	-kubectl -n spark logs history-driver > reports/logs/history.log
+	-kubectl -n spark logs operational-driver > reports/logs/operational.log
 	-kubectl -n spark logs limits-driver > reports/logs/limits.log
 	-kubectl -n security logs job/conformance-run > reports/logs/conformance.log
 	find reports -type f | LC_ALL=C sort
