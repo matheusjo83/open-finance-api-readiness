@@ -205,11 +205,14 @@ class Cluster:
                 raise OpsError(f"job {ns}/{name} not deleted after {timeout:.0f} s")
             time.sleep(self.poll)
 
-    def run_job(self, manifest: Path, timeout: float) -> None:
+    def run_job(self, manifest: Path, timeout: float, deadline: int | None = None) -> None:
         """A Job of the repository replaced (the last one deleted, this one created) and waited for;
         its pod's log (every container, init ones too) printed; fails unless it completed. The
-        fixed name keeps `make reports` reading its log afterwards (scripts/wait-job.sh did this)."""
+        fixed name keeps `make reports` reading its log afterwards (scripts/wait-job.sh did this).
+        deadline replaces the manifest's activeDeadlineSeconds (a longer walk, the benchmark)."""
         body = yaml.safe_load(manifest.read_text())
+        if deadline is not None:
+            body["spec"]["activeDeadlineSeconds"] = deadline
         ns, name = body["metadata"]["namespace"], body["metadata"]["name"]
         self.delete_job(ns, name)
         self.batch.create_namespaced_job(ns, body)

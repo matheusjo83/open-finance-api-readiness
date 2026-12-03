@@ -45,13 +45,28 @@ def align_institutions(cluster: Cluster, root: Path) -> str:
     return run_id
 
 
-def validate(cluster: Cluster, root: Path, timeout: float = 900) -> str:
+def validate(cluster: Cluster, root: Path, deadline: int = 900) -> str:
     """One validation run (make validate): the institutions aligned, then the validator's Job
-    through the gateways and the proxies. Returns the run id."""
+    through the gateways and the proxies, which may take deadline seconds (the manifest's 900 by
+    default; more for a large walk). Returns the run id."""
     cluster.delete_job(NS, "contract-validator")
     run_id = align_institutions(cluster, root)
-    cluster.run_job(root / "infra/k8s/validator.yaml", timeout)
+    cluster.run_job(root / "infra/k8s/validator.yaml", deadline, None if deadline == 900 else deadline)
     return run_id
+
+
+def ensure_event_log_dir(cluster: Cluster) -> None:
+    """The Spark jobs' event log directory in the object store (decision 71): Spark refuses to
+    start when it is missing, and an object store has no empty directories, so its marker object
+    is written, from the proxy's pod (it has the bucket's credentials and boto3)."""
+    code = """
+import boto3, os
+s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name=os.environ["AWS_REGION"],
+                  aws_access_key_id=os.environ["S3_ACCESS_KEY_ID"],
+                  aws_secret_access_key=os.environ["S3_SECRET_ACCESS_KEY"])
+s3.put_object(Bucket="lakehouse", Key="benchmark/eventlogs/", Body=b"")
+"""
+    cluster.exec(NS, "proxy", ["python", "-c", code])
 
 
 def wait_new_pods(cluster: Cluster, run_id: str, instance: str, timeout: float = 90) -> None:

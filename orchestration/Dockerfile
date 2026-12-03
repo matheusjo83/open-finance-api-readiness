@@ -25,3 +25,4 @@ COPY jobs/report/sparkapp.yaml /opt/ofar/jobs/report/sparkapp.yaml
 COPY jobs/history/sparkapp.yaml /opt/ofar/jobs/history/sparkapp.yaml
 COPY jobs/operational/sparkapp.yaml /opt/ofar/jobs/operational/sparkapp.yaml
 COPY jobs/limits/sparkapp.yaml /opt/ofar/jobs/limits/sparkapp.yaml
+COPY jobs/benchmark/sparkapp.yaml /opt/ofar/jobs/benchmark/sparkapp.yaml

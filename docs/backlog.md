@@ -192,3 +192,7 @@ each depends on and the questions its design must answer. Suggested order: 22 to
     the memory of decision 35).
   - Questions: the machine (a laptop is the ceiling of kind; a second node or a cloud cluster);
     which volumes are worth measuring.
+  - Decided (2026-12-02): kind on this laptop only; history points 30x3 to 1440x20, walk points 5
+    to 1,000 customers; one tuning round. PR 1 (decision 71): the instrumentation, the
+    `benchmark` DAG and job, validated on the small points ([docs/benchmark.md](benchmark.md)).
+    PR 2: the full round, the tuning and the conclusions.
