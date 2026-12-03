@@ -25,6 +25,20 @@ from . import steps
 from .cluster import Cluster, load_config
 
 ROOT = Path(os.environ.get("OFAR_ROOT", "/opt/ofar"))
+# Where the Spark jobs write their event logs when a DAG run asks for them (the benchmark,
+# decision 71): their peaks of memory per executor and the driver, their task metrics.
+EVENT_LOGS = "s3a://lakehouse/benchmark/eventlogs"
+# Rendered with the DAG run's params: off (as before) unless event_log is set. The job is tagged
+# with the benchmark and the point it belongs to (spark.ofar.*, in its Spark properties).
+INSTRUMENTATION = {
+    "spark.eventLog.enabled": "{{ 'true' if params.get('event_log') else 'false' }}",
+    "spark.eventLog.dir": EVENT_LOGS,
+    "spark.eventLog.logStageExecutorMetrics": "true",
+    "spark.executor.processTreeMetrics.enabled": "{{ 'true' if params.get('event_log') else 'false' }}",
+    "spark.executor.metrics.pollingInterval": "{{ '1s' if params.get('event_log') else '0' }}",
+    "spark.ofar.benchmark": "{{ params.get('benchmark') or '' }}",
+    "spark.ofar.point": "{{ params.get('point') or '' }}",
+}
 # The Spark jobs run one at a time (kind, the CI runner): the other steps run beside them.
 SPARK_POOL = "spark"
 
@@ -42,6 +56,7 @@ class SparkJob(SparkKubernetesOperator):
     def __init__(self, *, job: str, arguments: list[str], **kwargs) -> None:
         spec = yaml.safe_load((ROOT / f"jobs/{job}/sparkapp.yaml").read_text())
         spec["spec"]["arguments"] = arguments
+        spec["spec"].setdefault("sparkConf", {}).update(INSTRUMENTATION)
         self.app_name = spec["metadata"]["name"]
         kwargs.setdefault("task_id", self.app_name.replace("-", "_"))
         super().__init__(
@@ -86,7 +101,9 @@ def walk_group(checks: bool = True, configure: bool = False) -> tuple[TaskGroup,
 
         @task(retries=1)
         def validate() -> str:
-            return steps.validate(cluster(), ROOT)
+            # A walk's deadline from the DAG run's params (a large walk, the benchmark).
+            deadline = get_current_context()["params"].get("walk_deadline") or 900
+            return steps.validate(cluster(), ROOT, int(deadline))
 
         run_id = "{{ ti.xcom_pull(task_ids='validation.validate') }}"
         walk = validate()
@@ -155,6 +172,10 @@ def limits_group(seed="42", run_id=None, report=None, report_runs=None) -> TaskG
 
 # Campaigns (decision 70)
 
+# What a benchmark's run passes down to the runs it triggers (decision 71): the DAGs that take
+# them declare them (ofar_pipeline.BENCHMARK).
+BENCHMARK_PARAMS = ("event_log", "benchmark", "point", "walk_deadline")
+
 
 def trigger_runs(task_id: str, dag_id: str, runs, **kwargs) -> TriggerDagRunOperator:
     """A DAG run of dag_id per element of runs (an XCom list of {"conf", "trigger_run_id"}), one
@@ -209,6 +230,7 @@ def campaign_tasks(rates_root: Path = ROOT) -> None:
         rates = params["rates"] if params.get("rates") is not None else steps.preset_rates(rates_root, params["preset"])
         return seed_runs(context["dag_run"].run_id, int(params["seeds"]), lambda seed: {
             "seed": seed, "run_id": f"{params['name']}-seed{seed}", "rates": rates,
+            **{k: params[k] for k in BENCHMARK_PARAMS},
         })
 
     @task(retries=1)
@@ -258,3 +280,106 @@ def seeded_campaign_tasks(dag_id: str, conf) -> None:
     runs = plan_seeds()
     first, last = trigger_in_order(dag_id, runs)
     [runs, first, last] >> outcome()
+
+
+# The scale benchmark (decision 71)
+
+# Airflow's API in the cluster: the benchmark reads the durations of the runs it triggered. No
+# login (SimpleAuthManager, every user an admin: local only).
+API = os.environ.get("OFAR_AIRFLOW_API", "http://airflow-api-server.airflow.svc:8080/api/v2")
+
+
+def benchmark_points(name: str, history: list[str], walk: list[int], prefix: str, deadline: int) -> list[dict]:
+    """The runs of a benchmark, one per point, in the order given: a history point "MxP" (minutes
+    of the day, requests per minute) is an `operational` run (the history and the operational
+    job, gated) of seed 1; a walk point N is a one-seed `campaign` of N customers and N/3
+    companies (the walk, its checks, the business rules, the report), its walk allowed deadline
+    seconds. Each is tagged with the benchmark and the point for the jobs' event logs."""
+    runs = []
+    for spec in history:
+        minutes, per_minute = (int(x) for x in spec.lower().split("x"))
+        point = f"history-{minutes}x{per_minute}"
+        runs.append({
+            "trigger_dag_id": "operational", "trigger_run_id": f"{prefix}__{point}",
+            "conf": {"seed": 1, "minutes": minutes, "per_minute": per_minute,
+                     "event_log": True, "benchmark": name, "point": point},
+            "point": point, "run_id": f"history-s1-90d-{minutes}x{per_minute}",
+        })
+    for customers in walk:
+        point = f"walk-{customers}"
+        campaign = f"{name}-walk{customers}"
+        runs.append({
+            "trigger_dag_id": "campaign", "trigger_run_id": f"{prefix}__{point}",
+            "conf": {"seeds": 1, "customers": customers, "companies": max(1, customers // 3),
+                     "preset": "reference", "name": campaign, "event_log": True, "benchmark": name,
+                     "point": point, "walk_deadline": deadline},
+            "point": point, "run_id": f"{campaign}-seed1",
+        })
+    return runs
+
+
+def api_get(path: str) -> dict:
+    import json
+    import urllib.request
+
+    with urllib.request.urlopen(API + path, timeout=30) as r:
+        return json.load(r)
+
+
+def task_durations(dag_id: str, run_id: str) -> list[dict]:
+    """The task instances of a DAG run, with their state and seconds (None: never ran)."""
+    try:
+        instances = api_get(f"/dags/{dag_id}/dagRuns/{run_id}/taskInstances?limit=500")["task_instances"]
+    except Exception:  # the run was never created (its trigger failed)
+        return []
+    return [{"dag_id": dag_id, "run_id": run_id, "task_id": t["task_id"], "map_index": t.get("map_index", -1),
+             "state": t["state"], "seconds": t.get("duration")} for t in instances]
+
+
+def benchmark_tasks() -> None:
+    """The benchmark: the event log directory made sure of, a run per point one at a time (a
+    point that fails, out of memory or time, is a result: the others still run), then the
+    durations of every task of those runs (and of the walk a campaign triggered) collected from
+    Airflow's API, and the benchmark job over them and the jobs' event logs."""
+
+    @task
+    def plan() -> list[dict]:
+        context = get_current_context()
+        params = context["params"]
+        return benchmark_points(params["name"], params["history"], params["walk"],
+                                context["dag_run"].run_id, int(params["walk_deadline"]))
+
+    @task(retries=1)
+    def event_log_dir() -> None:
+        steps.ensure_event_log_dir(cluster())
+
+    @task
+    def triggers(runs: list[dict]) -> list[dict]:
+        return [{k: r[k] for k in ("trigger_dag_id", "trigger_run_id", "conf")} for r in runs]
+
+    @task(trigger_rule=TriggerRule.ALL_DONE)
+    def collect(runs: list[dict]) -> str:
+        import json
+
+        points, tasks = [], []
+        for r in runs:
+            own = task_durations(r["trigger_dag_id"], r["trigger_run_id"])
+            if r["trigger_dag_id"] == "campaign":
+                own += task_durations("validation_run", r["trigger_run_id"] + "__s1")
+            state = next((t["state"] for t in own if t["task_id"] in ("operational.operational", "detection_report")), None)
+            points.append({"point": r["point"], "run_id": r["run_id"], "state": state or "not run"})
+            tasks += [dict(t, point=r["point"]) for t in own]
+        return json.dumps({"points": points, "tasks": tasks}, separators=(",", ":"))
+
+    runs = plan()
+    ready = event_log_dir()
+    started = TriggerDagRunOperator.partial(
+        task_id="points", wait_for_completion=True, poke_interval=15, max_active_tis_per_dag=1, retries=0,
+    ).expand_kwargs(triggers(runs))
+    ready >> started
+    collected = collect(runs)
+    started >> collected
+    collected >> SparkJob(
+        job="benchmark", retries=1, trigger_rule=TriggerRule.ALL_DONE,
+        arguments=["--name", "{{ params.name }}", "--collected", "{{ ti.xcom_pull(task_ids='collect') }}"],
+    )

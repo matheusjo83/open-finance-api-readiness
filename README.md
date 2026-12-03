@@ -275,6 +275,9 @@ make airflow-ui       # the UI at http://localhost:8081
 
 See [docs/orchestration.md](docs/orchestration.md).
 
+A `benchmark` DAG measures time, memory and storage per volume, from the Spark jobs' event logs
+(backlog item 24, `make benchmark`, not in CI). See [docs/benchmark.md](docs/benchmark.md).
+
 ## Security (FAPI-BR)
 
 Backlog item 19. The transmitter's authorisation server is Keycloak 26.8.2 with a realm set for

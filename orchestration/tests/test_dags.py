@@ -18,7 +18,7 @@ def test_no_import_errors(bag):
     assert bag.import_errors == {}
     assert set(bag.dag_ids) == {
         "ci_pipeline", "validation_run", "detection_report", "operational", "limits",
-        "campaign", "operational_campaign", "limits_campaign",
+        "campaign", "operational_campaign", "limits_campaign", "benchmark",
     }
 
 
@@ -138,3 +138,61 @@ def test_no_task_argument_shadows_the_context(bag):
             if t.task_type == "_PythonDecoratedOperator":
                 arguments = set(inspect.signature(t.python_callable).parameters)
                 assert not reserved & arguments, (dag.dag_id, t.task_id)
+
+
+def test_spark_jobs_instrumented_only_when_asked(bag):
+    """Every Spark job carries the event log settings, rendered from the DAG run's params: off
+    unless event_log is set (CI's runs are as before), tagged with the benchmark and the point."""
+    from jinja2 import Template
+
+    from ofar_ops.pipeline import EVENT_LOGS
+
+    for dag in bag.dags.values():
+        for t in dag.tasks:
+            if t.task_type != "SparkJob":
+                continue
+            conf = t.template_spec["spec"]["sparkConf"]
+            assert conf["spark.eventLog.dir"] == EVENT_LOGS
+            rendered = lambda params: {k: Template(v).render(params=params) for k, v in conf.items()}
+            off = rendered({})
+            assert off["spark.eventLog.enabled"] == "false" and off["spark.ofar.point"] == ""
+            assert off["spark.executor.processTreeMetrics.enabled"] == "false"
+            on = rendered({"event_log": True, "benchmark": "b", "point": "walk-50"})
+            assert on["spark.eventLog.enabled"] == "true" and on["spark.ofar.point"] == "walk-50"
+            assert on["spark.ofar.benchmark"] == "b" and on["spark.executor.metrics.pollingInterval"] == "1s"
+            # The job's own settings are kept.
+            assert conf["spark.sql.shuffle.partitions"] == "4"
+
+
+def test_benchmark_points():
+    from ofar_ops.pipeline import benchmark_points
+
+    runs = benchmark_points("b", ["30x3", "1440x20"], [5, 1000], "make__x", 7200)
+    assert [r["point"] for r in runs] == ["history-30x3", "history-1440x20", "walk-5", "walk-1000"]
+    history, walk = runs[1], runs[3]
+    assert history["trigger_dag_id"] == "operational" and history["run_id"] == "history-s1-90d-1440x20"
+    assert history["conf"] == {"seed": 1, "minutes": 1440, "per_minute": 20,
+                               "event_log": True, "benchmark": "b", "point": "history-1440x20"}
+    assert walk["trigger_dag_id"] == "campaign" and walk["trigger_run_id"] == "make__x__walk-1000"
+    assert walk["conf"]["customers"] == 1000 and walk["conf"]["companies"] == 333
+    assert walk["conf"]["walk_deadline"] == 7200 and walk["run_id"] == "b-walk1000-seed1"
+    assert runs[2]["conf"]["companies"] == 1
+
+
+def test_benchmark_dag(bag):
+    """One point at a time, each a run of its own; a failed point is a result: the durations are
+    collected and the job runs whatever happened."""
+    dag = bag.dags["benchmark"]
+    points = dag.get_task("points")
+    assert points.max_active_tis_per_dag == 1 and points.partial_kwargs["wait_for_completion"]
+    assert upstream(dag, "points") == {"triggers", "event_log_dir"}
+    assert upstream(dag, "collect") == {"plan", "points"} and dag.get_task("collect").trigger_rule == "all_done"
+    job = dag.get_task("benchmark")
+    assert upstream(dag, "benchmark") == {"collect"} and job.trigger_rule == "all_done"
+    assert job.template_spec["spec"]["arguments"] == [
+        "--name", "{{ params.name }}", "--collected", "{{ ti.xcom_pull(task_ids='collect') }}",
+    ]
+    # The runs a benchmark triggers take its params.
+    for child in ("validation_run", "operational", "campaign"):
+        assert {"event_log", "benchmark", "point"} <= set(bag.dags[child].params)
+    assert "walk_deadline" in bag.dags["validation_run"].params and "walk_deadline" in bag.dags["campaign"].params

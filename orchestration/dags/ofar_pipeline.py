@@ -15,6 +15,10 @@ campaign            a detection campaign (decision 70): a validation_run per see
 operational_campaign  an operational run per seed, one detection report over all, gated
 limits_campaign     a limits run per seed, one detection report over all, gated
 
+benchmark           the scale benchmark (decision 71): history and walk points one at a time,
+                    the Spark jobs' event logs on, then time, memory and storage per point
+                    (make benchmark)
+
 On demand only (no schedule). The tasks call ofar_ops, the code make runs too, and the
 SparkApplications of the repository; the Spark jobs go one at a time (the `spark` pool), the
 other steps beside them. Two of these DAGs must not run at once: they share the proxies and the
@@ -44,6 +48,15 @@ with DAG("ci_pipeline", description="CI's validation pipeline, from the walk to 
     # Independent of the walk: its Spark jobs wait for the pool only.
     p.operational_group()
 
+# What a benchmark's run passes to the runs it triggers (decision 71): the Spark jobs' event logs
+# on and tagged; a walk's deadline. Off and empty otherwise: as before.
+BENCHMARK = {
+    "event_log": Param(False, type="boolean", description="the Spark jobs' event logs (the benchmark)"),
+    "benchmark": Param("", type="string", description="the benchmark this run belongs to"),
+    "point": Param("", type="string", description="the benchmark's point this run measures"),
+}
+WALK_DEADLINE = {"walk_deadline": Param(900, type="integer", minimum=60, description="seconds the walk may take")}
+
 with DAG(
     "validation_run",
     description="A validation run, its checks and the business rules",
@@ -51,6 +64,7 @@ with DAG(
         "seed": Param(None, type=["null", "integer"], description="the proxy's defect seed (none: as it is)"),
         "run_id": Param("", type="string", description="the run id, with a seed"),
         "rates": Param(None, type=["null", "object"], description="the proxy's defect rates (none: its defaults)"),
+        **BENCHMARK, **WALK_DEADLINE,
     },
     **COMMON,
 ):
@@ -76,6 +90,7 @@ with DAG(
         "per_minute": Param(3, type="integer", minimum=1),
         "report": Param("", type="string", description="the report's name (default: history-s<seed>)"),
         "report_runs": Param("", type="string", description="the report's runs (default: this one)"),
+        **BENCHMARK,
     },
     **COMMON,
 ):
@@ -115,6 +130,7 @@ with DAG(
         "preset": Param("reference", enum=PRESETS, description="the rates (infra/campaigns.json)"),
         "rates": Param(None, type=["null", "object"], description="rates instead of the preset's"),
         "name": NAME,
+        **BENCHMARK, **WALK_DEADLINE,
     },
     **COMMON,
 ):
@@ -143,3 +159,18 @@ with DAG(
         return run_id, {"seed": seed, "run_id": run_id}
 
     p.seeded_campaign_tasks("limits", limits_conf)
+
+with DAG(
+    "benchmark",
+    description="The scale benchmark: time, memory and storage per volume",
+    params={
+        "name": NAME,
+        "history": Param(["30x3"], type="array", items={"type": "string", "pattern": "^[0-9]+x[0-9]+$"},
+                         description="history points, minutes x requests per minute"),
+        "walk": Param([5], type="array", items={"type": "integer", "minimum": 1},
+                      description="walk points, customers (companies: a third)"),
+        "walk_deadline": Param(10800, type="integer", minimum=60, description="seconds a walk may take"),
+    },
+    **COMMON,
+):
+    p.benchmark_tasks()

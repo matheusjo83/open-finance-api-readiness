@@ -107,7 +107,7 @@ load_image = scripts/load-image.sh $(CLUSTER) $(1) $(2) $(IMAGES_CACHE)
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
   institutions-apply institutions-deploy institutions-smoke institutions-campaign \
   security-test orchestration-test airflow-image airflow-deploy airflow-ui pipeline security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
-  validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign payments-campaign status-campaign reports \
+  validator-image validate validator-smoke telemetry-smoke jobs-test business-rules report report-smoke history operational operational-smoke operational-campaign limits limits-smoke limits-job limits-report limits-campaign campaign focused-campaign payments-campaign status-campaign benchmark reports \
   up smoke diagnose down
 
 tools: $(BIN)/kind $(BIN)/helm $(BIN)/kubectl
@@ -624,6 +624,21 @@ institutions-campaign: $(CAMPAIGN_IMAGES)
 	$(MAKE) --no-print-directory institutions-apply INSTITUTIONS=all
 	@status=0; ( $(call campaign_dag,reference,5,3,institutions) ) || status=$$?; \
 	  $(MAKE) --no-print-directory institutions-apply INSTITUTIONS=ci >/dev/null; exit $$status
+
+# The scale benchmark (decision 71): the benchmark DAG, one point at a time, the Spark jobs' event
+# logs on. BENCH_HISTORY: history points, minutes x requests per minute (CI's is 30x3); BENCH_WALK:
+# walk points, customers (companies a third); BENCH_DEADLINE: seconds a walk may take. Then the
+# time, memory and storage per point, in lake.ofb.benchmark_* and the report printed from the
+# driver's log (s3a://lakehouse/reports/<name>/benchmark.md). The Spark and Airflow images are
+# rebuilt first (they hold the job and the DAG). Not in CI: hours at the large points.
+BENCH_HISTORY ?= ["30x3"]
+BENCH_WALK ?= [5]
+BENCH_DEADLINE ?= 10800
+BENCH_NAME ?= benchmark-$$(date -u +%Y%m%d-%H%M)
+benchmark: image validator-image airflow-deploy $(BIN)/uv
+	$(OPS) dag-run benchmark --timeout $(CAMPAIGN_TIMEOUT) name="$(BENCH_NAME)" \
+	  history='$(BENCH_HISTORY)' walk='$(BENCH_WALK)' walk_deadline=$(BENCH_DEADLINE)
+	kubectl -n spark logs benchmark-driver | sed -n '/^# Scale benchmark/,/^BENCHMARK /p'
 
 # Airflow in the cluster (decision 69): our image (the providers, the DAGs, ofar_ops), its
 # database in the catalog's Postgres, what its tasks may do (infra/k8s/airflow.yaml), the chart,
