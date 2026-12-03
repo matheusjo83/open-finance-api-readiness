@@ -2,7 +2,10 @@
 
   python -m ofar_ops validate                  the institutions aligned, the validator's Job
   python -m ofar_ops limits-run SEED [RUN_ID]  one run of the limits layer
-  python -m ofar_ops dag-run DAG [CONF]        a DAG run triggered, followed and summed up
+  python -m ofar_ops dag-run DAG [KEY=VALUE ...] [--timeout S]
+                                               a DAG run triggered with those params, followed
+                                               and summed up (a value is JSON when it parses as
+                                               such, a string otherwise)
 
 The repository is OFAR_ROOT (make passes its own directory)."""
 
@@ -18,6 +21,21 @@ from . import dagrun, steps
 from .cluster import Cluster, OpsError, load_config
 
 
+def conf(pairs: list[str]) -> dict:
+    """KEY=VALUE pairs as a DAG run's conf: a value is JSON (a number, an object, null) when it
+    parses as JSON, the text itself otherwise (a name)."""
+    out = {}
+    for pair in pairs:
+        key, sep, value = pair.partition("=")
+        if not sep or not key:
+            raise SystemExit(f"ofar_ops: not KEY=VALUE: {pair!r}")
+        try:
+            out[key] = json.loads(value)
+        except ValueError:
+            out[key] = value
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="ofar_ops")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -27,7 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     limits.add_argument("run_id", nargs="?")
     dag = sub.add_parser("dag-run")
     dag.add_argument("dag_id")
-    dag.add_argument("conf", nargs="?", default="{}", help="the run's conf, JSON")
+    dag.add_argument("params", nargs="*", metavar="KEY=VALUE", help="the run's params")
+    dag.add_argument("--timeout", type=float, default=3600, help="seconds to wait for the run")
     args = parser.parse_args(argv)
 
     root = Path(os.environ.get("OFAR_ROOT", Path.cwd()))
@@ -39,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
         elif args.command == "limits-run":
             steps.limits_run(cluster, root, args.seed, args.run_id)
         else:
-            dagrun.run(cluster, args.dag_id, json.loads(args.conf))
+            dagrun.run(cluster, args.dag_id, conf(args.params), timeout=args.timeout)
     except OpsError as e:
         print(f"ofar_ops: {e}", file=sys.stderr)
         return 1

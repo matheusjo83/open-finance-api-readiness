@@ -105,3 +105,80 @@ def test_align_institutions_fresh_transmitters_and_one_run():
         ("status", f"proxy-{second}"),
         ("say", "run run-1: institutions 2"),
     ]
+
+
+class RecordingCluster:
+    """Every call of a campaign's steps, recorded (decision 70)."""
+
+    def __init__(self, deployed):
+        self.deployed, self.calls = deployed, []
+
+    def exists(self, ns, name):
+        return name in self.deployed
+
+    def set_env(self, ns, name, values):
+        self.calls.append(("set", name, values))
+
+    def rollout_status(self, ns, name):
+        self.calls.append(("status", name))
+
+    def say(self, text):
+        pass
+
+
+def test_configure_run_seeds_every_deployed_proxy_by_its_place():
+    slugs = [e["slug"] for e in json.loads((ROOT / "infra/institutions.json").read_text())["institutions"]]
+    second, third = slugs[1], slugs[2]
+    fake = RecordingCluster({"proxy", f"proxy-{third}"})
+    steps.configure_run(fake, ROOT, 7, "x-seed7", {"invalid-format": 0.5})
+    assert fake.calls == [
+        ("set", "proxy", {"DEFECT_SEED": "7", "RUN_ID": "x-seed7", "DEFECT_RATES": '{"invalid-format": 0.5}'}),
+        # The second institution is not deployed; the third keeps its place's offset.
+        ("set", f"proxy-{third}", {"DEFECT_SEED": "2007"}),
+        ("status", "proxy"),
+        ("status", f"proxy-{third}"),
+    ]
+    assert f"proxy-{second}" not in {c[1] for c in fake.calls}
+    # No rates: the proxy's defaults (DEFECT_RATES empty, as in its manifest).
+    fake = RecordingCluster({"proxy"})
+    steps.configure_run(fake, ROOT, 1, "x-seed1", None)
+    assert fake.calls[0][2]["DEFECT_RATES"] == ""
+
+
+def test_restore_defaults_puts_ci_settings_back():
+    fake = RecordingCluster({"proxy"})
+    steps.restore_defaults(fake)
+    assert fake.calls == [
+        ("set", "proxy", {"DEFECT_SEED": "218", "RUN_ID": None, "DEFECT_RATES": ""}),
+        ("set", "transmitter", {"TRANSMITTER_CUSTOMERS": "5", "TRANSMITTER_COMPANIES": "3"}),
+        ("status", "transmitter"),
+        ("status", "proxy"),
+    ]
+
+
+def test_presets():
+    presets = json.loads((ROOT / "infra/campaigns.json").read_text())["presets"]
+    assert set(presets) == {"reference", "focused", "payments", "status"}
+    assert steps.preset_rates(ROOT, "reference") is None
+    for name in ("focused", "payments", "status"):
+        rates = steps.preset_rates(ROOT, name)
+        assert rates and all(0 <= r <= 1 for r in rates.values())
+    with pytest.raises(ValueError):
+        steps.preset_rates(ROOT, "nope")
+
+
+def test_dag_run_params_from_key_value_pairs():
+    from ofar_ops.__main__ import conf
+
+    assert conf(["seeds=3", "name=focused-20261202", 'rates={"a": 0.5}', "preset=status"]) == {
+        "seeds": 3, "name": "focused-20261202", "rates": {"a": 0.5}, "preset": "status",
+    }
+    with pytest.raises(SystemExit):
+        conf(["seeds"])
+
+
+def test_task_names_in_summaries():
+    from ofar_ops.dagrun import key
+
+    assert [key({"task_id": "plan", "map_index": m}) for m in ("", -1, "-1", None)] == ["plan"] * 4
+    assert key({"task_id": "runs", "map_index": 0}) == key({"task_id": "runs", "map_index": "0"}) == "runs[0]"

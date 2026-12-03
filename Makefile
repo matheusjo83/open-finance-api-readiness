@@ -525,11 +525,13 @@ operational-smoke:
 	$(MAKE) --no-print-directory _operational RUN_ID="history-s$(HISTORY_SEED)-90d-$(HISTORY_MINUTES)x$(HISTORY_PER_MINUTE)" \
 	  OPERATIONAL_ARGS='"--check", "--report", "history-s$(HISTORY_SEED)", "--gate", '
 
-# An operational campaign: a history per seed 1..SEEDS at the CI volume, each checked, and one
-# detection report over all of them, gated, named OPERATIONAL_REPORT (scripts/operational-campaign.sh).
+# An operational campaign (decision 70): the operational_campaign DAG, a history per seed 1..SEEDS
+# at the CI volume, each checked and gated, and one detection report over all of them, gated,
+# named OPERATIONAL_REPORT, printed from the driver's log.
 OPERATIONAL_REPORT ?= operational-$$(date -u +%Y%m%d)
-operational-campaign:
-	scripts/operational-campaign.sh "$(SEEDS)" "$(OPERATIONAL_REPORT)"
+operational-campaign: $(BIN)/uv
+	$(OPS) dag-run operational_campaign --timeout $(CAMPAIGN_TIMEOUT) seeds=$(SEEDS) name="$(OPERATIONAL_REPORT)"
+	kubectl -n spark logs operational-driver | sed -n '/^# Operational detection report/,/^OPERATIONAL_REPORT /p'
 
 _operational:
 	$(call spark_app,operational,jobs/operational/sparkapp.yaml,-e 's|"RUN_ID"|"$(RUN_ID)"|' -e 's|arguments: \[|arguments: [$(OPERATIONAL_ARGS)|')
@@ -561,53 +563,67 @@ limits-report:
 	@run_id="$${RUN_ID:-$$($(LIMITS_RUN_ID))}"; echo "run $$run_id"; \
 	$(MAKE) --no-print-directory _limits RUN_ID="$$run_id" LIMITS_ARGS='"--report", "'"$$run_id"'", "--gate", '
 
-# A limits campaign: a limits run per seed 1..SEEDS, each checked and judged, and one detection
-# report over all of them, gated, named LIMITS_REPORT (scripts/limits-campaign.sh).
+# A limits campaign (decision 70): the limits_campaign DAG, a limits run per seed 1..SEEDS, each
+# checked, judged and gated, and one detection report over all of them, gated, named
+# LIMITS_REPORT, printed from the driver's log.
 LIMITS_REPORT ?= limits-$$(date -u +%Y%m%d)
-limits-campaign:
-	scripts/limits-campaign.sh "$(SEEDS)" "$(LIMITS_REPORT)"
+limits-campaign: validator-image $(BIN)/uv
+	$(call load_image,$(K6_IMAGE),$(K6_DIGEST))
+	$(OPS) dag-run limits_campaign --timeout $(CAMPAIGN_TIMEOUT) seeds=$(SEEDS) name="$(LIMITS_REPORT)"
+	kubectl -n spark logs limits-driver | sed -n '/^# Limits detection report/,/^LIMITS_REPORT /p'
 
 _limits:
 	$(call spark_app,limits,jobs/limits/sparkapp.yaml,-e 's|"RUN_ID"|"$(RUN_ID)"|' -e 's|arguments: \[|arguments: [$(LIMITS_ARGS)|')
 
-# A campaign: SEEDS runs (one per defect seed) with CUSTOMERS customers and COMPANIES companies,
-# validated, checked and reported together as REPORT_NAME (scripts/campaign.sh). Restores the
-# default settings at the end.
+# A campaign (decision 70): the campaign DAG, SEEDS runs (one per defect seed) with CUSTOMERS
+# customers and COMPANIES companies, validated, checked and reported together as REPORT_NAME;
+# CI's settings are put back at the end, even on failure. The kinds of campaign differ in their
+# rates only, presets of infra/campaigns.json; RATES (JSON) replaces a preset's. make follows the
+# DAG run (CAMPAIGN_TIMEOUT seconds at most) and prints the report from the driver's log.
 SEEDS ?= 3
 CUSTOMERS ?= 50
 COMPANIES ?= 15
-campaign:
-	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),campaign-$$(date -u +%Y%m%d))"
+CAMPAIGN_TIMEOUT ?= 43200
+# campaign_dag(preset,customers,companies,default name)
+define campaign_dag
+$(OPS) dag-run campaign --timeout $(CAMPAIGN_TIMEOUT) seeds=$(SEEDS) customers=$(2) companies=$(3) \
+  preset=$(1) name="$(or $(REPORT_NAME),$(4)-$$(date -u +%Y%m%d))" $(if $(RATES),rates='$(RATES)') && \
+kubectl -n spark logs detection-report-driver | sed -n '/^# Detection report/,/^REPORT /p'
+endef
+CAMPAIGN_IMAGES = validator-image $(BIN)/uv
+campaign: $(CAMPAIGN_IMAGES)
+	$(call campaign_dag,reference,$(CUSTOMERS),$(COMPANIES),campaign)
 
 # A focused campaign: the same, with the contract classes off and the business classes boosted
-# (FOCUSED_RATES), to measure each business rule on many cases. Reported apart from the
+# (preset focused), to measure each business rule on many cases. Reported apart from the
 # reference campaign: the mix is artificial (docs/report.md, decision 37).
-FOCUSED_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0.3, "broken-pagination": 0.25, "consent-not-enforced": 0.1, "transaction-outside-window": 0.05, "broken-extension-history": 0.15, "extension-not-reflected": 0.15, "permission-rule-ignored": 0.3, "wrong-permission-error": 0.3, "permissions-not-trimmed": 0.3, "pending-resource-served": 0.4, "multiple-approval-ignored": 0.5}
-focused-campaign:
-	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),focused-$$(date -u +%Y%m%d))" '$(FOCUSED_RATES)'
+focused-campaign: $(CAMPAIGN_IMAGES)
+	$(call campaign_dag,focused,$(CUSTOMERS),$(COMPANIES),focused)
 
 # A payments campaign: the same, with the data APIs' classes off and the Payments API's at their
-# defaults (decision 57), to measure the payment rules on many settlements, repeats and
-# cancellations. PAYMENTS_CUSTOMERS customers: each settles a Pix (two logins and about twenty
-# exchanges); the catalogue is once per walk.
+# defaults (preset payments, decision 57), to measure the payment rules on many settlements,
+# repeats and cancellations. PAYMENTS_CUSTOMERS customers: each settles a Pix (two logins and
+# about twenty exchanges); the catalogue is once per walk.
 PAYMENTS_CUSTOMERS ?= 20
-PAYMENTS_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0, "broken-pagination": 0, "consent-not-enforced": 0, "transaction-outside-window": 0, "broken-extension-history": 0, "extension-not-reflected": 0, "permission-rule-ignored": 0, "wrong-permission-error": 0, "permissions-not-trimmed": 0, "pending-resource-served": 0, "multiple-approval-ignored": 0}
-payments-campaign:
-	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(PAYMENTS_CUSTOMERS)" "$(or $(REPORT_NAME),payments-$$(date -u +%Y%m%d))" '$(PAYMENTS_RATES)'
+payments-campaign: $(CAMPAIGN_IMAGES)
+	$(call campaign_dag,payments,$(PAYMENTS_CUSTOMERS),$(COMPANIES),payments)
 
 # A payment status campaign: the same, with every response class off and the payment status
-# classes boosted where their payments are few (decision 62): a walk has one RJCT, one SCHD then
-# CANC and one SCHD left so, whatever its customers, so the rare classes grow with the seeds only.
-# Reported apart, like the focused campaign: the mix is artificial.
-STATUS_RATES ?= {"missing-required-field": 0, "invalid-format": 0, "missing-interaction-id": 0, "undeclared-field": 0, "inconsistent-balance": 0, "broken-pagination": 0, "consent-not-enforced": 0, "transaction-outside-window": 0, "broken-extension-history": 0, "extension-not-reflected": 0, "permission-rule-ignored": 0, "wrong-permission-error": 0, "permissions-not-trimmed": 0, "pending-resource-served": 0, "multiple-approval-ignored": 0, "bad-signature": 0, "wrong-claims": 0, "unsigned-response": 0, "idempotency-ignored": 0, "idempotency-conflict-accepted": 0, "payment-diverges-accepted": 0, "pending-approval-paid": 0, "consent-not-consumed": 0, "status-regression": 0, "cancellation-wrongly-accepted": 0, "settlement-not-reflected": 0, "status-report-missing": 0.05, "payment-type-mismatch": 0.05, "final-status-mismatch": 0.05, "reason-missing": 0.25, "schd-missing": 0.25, "status-report-late": 0.05, "status-report-discarded": 0.05, "invalid-reason-code": 0.25}
-status-campaign:
-	COMPANIES="$(COMPANIES)" scripts/campaign.sh "$(SEEDS)" "$(CUSTOMERS)" "$(or $(REPORT_NAME),payment-status-$$(date -u +%Y%m%d))" '$(STATUS_RATES)'
+# classes boosted where their payments are few (preset status, decision 62): a walk has one RJCT,
+# one SCHD then CANC and one SCHD left so, whatever its customers, so the rare classes grow with
+# the seeds only. Reported apart, like the focused campaign: the mix is artificial.
+status-campaign: $(CAMPAIGN_IMAGES)
+	$(call campaign_dag,status,$(CUSTOMERS),$(COMPANIES),payment-status)
 
-# The reference campaign of several institutions (decision 68): all three deployed and listed, a
-# run per defect seed with a walk per institution, one report over all
-# (scripts/institutions-campaign.sh). CI's two institutions are put back at the end.
-institutions-campaign:
-	scripts/institutions-campaign.sh "$(SEEDS)" "$(or $(REPORT_NAME),institutions-$$(date -u +%Y%m%d))"
+# The reference campaign of several institutions (decision 68): all three deployed and listed,
+# then the campaign DAG with the CI's walk (5 customers, 3 companies per institution): a run per
+# defect seed with a walk per institution, one report over all. CI's two institutions are put
+# back at the end, even on failure (which institutions are deployed is make's: their manifests
+# come from the PKI on the host).
+institutions-campaign: $(CAMPAIGN_IMAGES)
+	$(MAKE) --no-print-directory institutions-apply INSTITUTIONS=all
+	@status=0; ( $(call campaign_dag,reference,5,3,institutions) ) || status=$$?; \
+	  $(MAKE) --no-print-directory institutions-apply INSTITUTIONS=ci >/dev/null; exit $$status
 
 # Airflow in the cluster (decision 69): our image (the providers, the DAGs, ofar_ops), its
 # database in the catalog's Postgres, what its tasks may do (infra/k8s/airflow.yaml), the chart,

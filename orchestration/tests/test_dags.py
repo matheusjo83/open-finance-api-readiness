@@ -1,5 +1,6 @@
 """The DAGs load without errors and have the shape CI relies on (decision 69)."""
 
+import inspect
 from pathlib import Path
 
 import pytest
@@ -15,7 +16,10 @@ def bag() -> DagBag:
 
 def test_no_import_errors(bag):
     assert bag.import_errors == {}
-    assert set(bag.dag_ids) == {"ci_pipeline", "validation_run", "detection_report", "operational", "limits"}
+    assert set(bag.dag_ids) == {
+        "ci_pipeline", "validation_run", "detection_report", "operational", "limits",
+        "campaign", "operational_campaign", "limits_campaign",
+    }
 
 
 def upstream(dag, task_id):
@@ -65,3 +69,72 @@ def test_spark_arguments_as_make_gave_them(bag):
     # The SparkApplications keep the names make and `make reports` use.
     names = {t.template_spec["metadata"]["name"] for t in bag.dags["ci_pipeline"].tasks if t.task_type == "SparkJob"}
     assert names == {"business-rules", "detection-report", "history", "operational", "limits"}
+
+
+def test_validation_run_configures_the_proxies_first(bag):
+    dag = bag.dags["validation_run"]
+    assert upstream(dag, "validation.validate") == {"validation.configure"}
+    # CI's walk runs with the proxies as deployed.
+    assert "validation.configure" not in bag.dags["ci_pipeline"].task_ids
+
+
+def test_campaign_order_restore_and_outcome(bag):
+    """A run per seed one at a time, the last after the others, the report after them all; the
+    defaults put back whatever happened, and the run failing when any step did (decision 70)."""
+    dag = bag.dags["campaign"]
+    runs, last = dag.get_task("runs"), dag.get_task("last_run")
+    assert runs.partial_kwargs["trigger_dag_id"] == last.partial_kwargs["trigger_dag_id"] == "validation_run"
+    assert runs.partial_kwargs["wait_for_completion"] and runs.max_active_tis_per_dag == 1
+    assert upstream(dag, "runs") == {"all_but_last", "size"}
+    assert upstream(dag, "last_run") == {"only_last", "runs"} and last.trigger_rule == "none_failed"
+    assert upstream(dag, "detection_report") == {"last_run"}
+    assert upstream(dag, "restore") == {"detection_report"} and dag.get_task("restore").trigger_rule == "all_done"
+    outcome = dag.get_task("outcome")
+    assert outcome.trigger_rule == "one_failed" and upstream(dag, "outcome") == set(dag.task_ids) - {
+        "outcome", "all_but_last", "only_last",
+    }
+    # The campaign's report is not gated (the reference mix has findings), as make campaign was not.
+    report = dag.get_task("detection_report").template_spec["spec"]["arguments"]
+    assert "--gate" not in report and report[report.index("--name") + 1] == "{{ params.name }}"
+
+
+@pytest.mark.parametrize("dag_id,child", [("operational_campaign", "operational"), ("limits_campaign", "limits")])
+def test_seeded_campaigns_trigger_their_single_run_dag(bag, dag_id, child):
+    dag = bag.dags[dag_id]
+    assert dag.get_task("runs").partial_kwargs["trigger_dag_id"] == child
+    assert upstream(dag, "last_run") == {"only_last", "runs"}
+    assert dag.get_task("outcome").trigger_rule == "one_failed"
+
+
+def test_seed_runs_and_the_last_one_reports_over_all():
+    from ofar_ops import pipeline as p
+
+    runs = p.seed_runs("make__x", 3, lambda seed: {"seed": seed})
+    assert [r["trigger_run_id"] for r in runs] == ["make__x__s1", "make__x__s2", "make__x__s3"]
+    assert p.all_but_last.function(runs) == runs[:2] and p.only_last.function(runs) == runs[2:]
+    assert p.all_but_last.function(runs[:1]) == [] and p.only_last.function(runs[:1]) == runs[:1]
+
+
+def test_single_run_dags_take_a_campaigns_report(bag):
+    args = lambda dag, task: bag.dags[dag].get_task(task).template_spec["spec"]["arguments"]
+    assert args("operational", "operational.operational") == [
+        "--check", "--report", "{{ params.report or 'history-s' ~ params.seed }}",
+        "--report-runs", "{{ params.report_runs }}", "--gate",
+        "--run-id", "history-s{{ params.seed }}-90d-{{ params.minutes }}x{{ params.per_minute }}",
+    ]
+    limits = "{{ ti.xcom_pull(task_ids='limits.load') }}"
+    assert args("limits", "limits.limits") == [
+        "--report", "{{ params.report or ti.xcom_pull(task_ids='limits.load') }}",
+        "--report-runs", "{{ params.report_runs }}", "--gate", "--run-id", limits,
+    ]
+
+
+def test_no_task_argument_shadows_the_context(bag):
+    """A TaskFlow task fails at run time when an argument has a context's name (run_id, params,
+    ti...): the limits load did, with run_id."""
+    reserved = {"run_id", "params", "ti", "dag_run", "task", "logical_date", "ds", "conf"}
+    for dag in bag.dags.values():
+        for t in dag.tasks:
+            if t.task_type == "_PythonDecoratedOperator":
+                arguments = set(inspect.signature(t.python_callable).parameters)
+                assert not reserved & arguments, (dag.dag_id, t.task_id)

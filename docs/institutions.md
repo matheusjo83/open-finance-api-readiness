@@ -94,7 +94,7 @@ organisation); a history of several is left out.
 ## The reference campaign
 
 `make institutions-campaign SEEDS=8 REPORT_NAME=<name>` (decision 68) deploys the three
-institutions, lists them in the Directory, and runs `scripts/campaign.sh` with the CI's walk: a
+institutions, lists them in the Directory, and runs the `campaign` DAG (decision 70) with the CI's walk: a
 run per defect seed, a walk per institution in each, one report over all; the other
 institutions' defect seeds are the run's plus 1000 times their place. CI's two institutions are
 put back at the end. The reference of 2026-12-02 (8 seeds, 32 minutes, 13,864 exchanges, 242

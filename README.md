@@ -28,6 +28,7 @@ for the tool choices.
 | Detection report | PySpark 3.5.9 (`jobs/report`) | Precision and recall per layer, class and rule against the labels |
 | History | PySpark 3.5.9 (`jobs/history`) | 90 days of PCM reports of both sides with operational defects, and their labels |
 | Operational job | PySpark 3.5.9 (`jobs/operational`) | The operational metrics per day and month, from the reports of both sides |
+| Apache Airflow | 3.4.0, chart 1.22.0 (`orchestration`, uv.lock) | The pipeline and the campaigns as DAGs (LocalExecutor) |
 
 ## Quickstart
 
@@ -35,11 +36,12 @@ Requires Docker and linux-amd64 (WSL works). `kind`, `helm`, `kubectl` and `uv` 
 into `.bin/` at pinned versions.
 
 ```bash
-make up              # cluster, platform, Spark image, synthetic transmitter, defect proxy
+make up              # cluster, platform, Spark image, transmitter, proxies, Keycloak, Airflow
 make smoke           # Iceberg table written to SeaweedFS through the Postgres catalog, read back
 make validate        # one contract validation run through the proxy (a Job), results in SeaweedFS
 make business-rules  # business rules over that run (a SparkApplication), Iceberg tables
 make report          # precision and recall of both layers over that run, against the labels
+make pipeline        # or all of CI's steps as one Airflow DAG run
 make down            # delete the cluster
 ```
 
@@ -253,6 +255,25 @@ make institutions-campaign SEEDS=8 REPORT_NAME=x  # the three, a run per seed, o
 ```
 
 See [docs/institutions.md](docs/institutions.md).
+
+## Orchestration (Airflow)
+
+The pipeline runs as Airflow DAGs in the cluster (backlog item 23, v4.1.0). The installation is
+Airflow 3.4.0 from its official chart, with the LocalExecutor, its metadata in the catalog's
+Postgres. The Spark jobs run through the Kubernetes provider's operator; the other steps run
+through `ofar_ops`, the same code make runs from the host.
+
+- **CI** runs one DAG, `ci_pipeline`, from the walk to the limits job.
+- **The campaigns** are DAGs that trigger one single-run DAG per seed, then write one report.
+  The `make ...-campaign` targets trigger them and follow them to the end.
+
+```bash
+make airflow-deploy   # Airflow in the cluster (image, chart, database)
+make pipeline         # CI's pipeline as one DAG run, a table of durations
+make airflow-ui       # the UI at http://localhost:8081
+```
+
+See [docs/orchestration.md](docs/orchestration.md).
 
 ## Security (FAPI-BR)
 
