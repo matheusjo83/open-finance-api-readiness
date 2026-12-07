@@ -193,3 +193,11 @@ each depends on and the questions its design must answer. Suggested order: 22 to
   customers met four limits outside Spark, among them Keycloak ending refresh tokens with
   30-minute sessions, against FAPI-BR 8.1 item 11. It also found a transmitter defect no smaller
   walk had shown. 3,000 customers and a real cluster are extrapolated, not run.
+- [x] **25. Revocation propagation** (v4.3.0): how long each protected endpoint takes to refuse a
+  consent once its revocation is confirmed, failed past a deadline ([revocation.md](revocation.md),
+  decision 73). Designed on 2026-12-07: a validator scenario as a Job in `ci_pipeline`; T0 at the
+  DELETE's 204; six Accounts endpoints observed in parallel every 0.25 s, a control consent as
+  witness; 5 s deadline and 5 s window, the lab's tolerance for the "imediata" of Resolução
+  Conjunta nº 1/2020, art. 15, § 3º, II; pass, fail or inconclusive per endpoint. The proxy's
+  timed class `revocation-lag` shows the fail and reopen paths in the cluster. The transmitter
+  blocks at the first call (0.28 s observed).

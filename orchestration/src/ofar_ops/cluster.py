@@ -154,10 +154,14 @@ class Cluster:
         are the arguments in both)."""
         return self.exec(ns, deployment, ["python", "-c", script.read_text(), *args])
 
-    def http_json(self, ns: str, deployment: str, url: str) -> dict:
+    def http_json(self, ns: str, deployment: str, url: str, method: str = "GET", body: dict | None = None) -> dict:
         """A JSON answer fetched from inside a pod of the deployment (the Services and the pods'
-        localhost are reachable from there, not from the host)."""
-        code = f"import json, urllib.request; print(json.dumps(json.load(urllib.request.urlopen({url!r}, timeout=10))))"
+        localhost are reachable from there, not from the host); `body` sent as JSON."""
+        data = None if body is None else json.dumps(body).encode()
+        code = ("import json, urllib.request; "
+                f"r = urllib.request.Request({url!r}, data={data!r}, method={method!r}, "
+                "headers={'content-type': 'application/json'}); "
+                "print(json.dumps(json.load(urllib.request.urlopen(r, timeout=10))))")
         return json.loads(self.exec(ns, deployment, ["python", "-c", code], echo=False))
 
     def wait_gone(self, ns: str, pod: str, timeout: float = 120) -> None:
@@ -205,14 +209,20 @@ class Cluster:
                 raise OpsError(f"job {ns}/{name} not deleted after {timeout:.0f} s")
             time.sleep(self.poll)
 
-    def run_job(self, manifest: Path, timeout: float, deadline: int | None = None) -> None:
+    def run_job(self, manifest: Path, timeout: float, deadline: int | None = None,
+                env: dict[str, str] | None = None) -> None:
         """A Job of the repository replaced (the last one deleted, this one created) and waited for;
         its pod's log (every container, init ones too) printed; fails unless it completed. The
         fixed name keeps `make reports` reading its log afterwards (scripts/wait-job.sh did this).
-        deadline replaces the manifest's activeDeadlineSeconds (a longer walk, the benchmark)."""
+        deadline replaces the manifest's activeDeadlineSeconds (a longer walk, the benchmark); env
+        sets variables of its first container (the revocation scenario's settings)."""
         body = yaml.safe_load(manifest.read_text())
         if deadline is not None:
             body["spec"]["activeDeadlineSeconds"] = deadline
+        if env:
+            container = body["spec"]["template"]["spec"]["containers"][0]
+            kept = [e for e in container.get("env", []) if e["name"] not in env]
+            container["env"] = kept + [{"name": k, "value": v} for k, v in env.items()]
         ns, name = body["metadata"]["namespace"], body["metadata"]["name"]
         self.delete_job(ns, name)
         self.batch.create_namespaced_job(ns, body)

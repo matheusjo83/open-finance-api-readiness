@@ -1,0 +1,60 @@
+# Revocation scenario (backlog item 25, decision 73, docs/revocation.md): the walk's client, through
+# the first institution's mTLS gateway and defect proxy, creates and authorises two consents, reads
+# every Accounts endpoint with them, revokes one and measures how long each endpoint takes to stop
+# serving it. Report and calls in s3://lakehouse/revocation/run=<proxy run id>/. The Job fails when
+# the verdict is not pass (exit 1 fail, 2 inconclusive). make revocation (ofar_ops) sets the
+# proxy's classes off (and its timed class revocation-lag, if asked), replaces this Job and puts
+# the proxy back; it adds the REVOCATION_* settings given to make.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: revocation-scenario
+  namespace: ofb
+  labels: { app: revocation-scenario }
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels: { app: revocation-scenario }
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: revocation
+          image: ofar/contract-validator:local
+          imagePullPolicy: Never
+          command: ["python", "-m", "contract_validator.revocation"]
+          env:
+            - { name: TARGET, value: "https://gateway.security.svc:8443" }
+            - { name: INTERNAL, value: "http://proxy.ofb.svc" }
+            - { name: AUTH, value: keycloak }
+            - { name: ISSUER, value: "https://keycloak.security.svc/realms/ofb" }
+            - { name: CLIENT_ID, value: ofar-walker }
+            - { name: SECURITY_DIR, value: /security }
+            # The scenario's parameters, seconds: the lab's tolerance for the "de forma imediata" of
+            # Resolução Conjunta nº 1/2020, art. 15, § 3º, II (no number there; docs/revocation.md).
+            - { name: REVOCATION_DEADLINE, value: "5" }
+            - { name: REVOCATION_INTERVAL, value: "0.25" }
+            - { name: REVOCATION_TIMEOUT, value: "2" }
+            - { name: REVOCATION_WINDOW, value: "5" }
+            - { name: REVOCATION_MAX_GAP, value: "1" }
+            - { name: S3_ENDPOINT, value: "http://seaweedfs-all-in-one.storage.svc:8333" }
+            - { name: RESULTS_BUCKET, value: lakehouse }
+            - { name: AWS_REGION, value: us-east-1 }
+          envFrom:
+            - secretRef: { name: validator-credentials }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { memory: 384Mi }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          volumeMounts:
+            - { name: security, mountPath: /security, readOnly: true }
+      volumes:
+        - name: security
+          secret: { secretName: walker-security }

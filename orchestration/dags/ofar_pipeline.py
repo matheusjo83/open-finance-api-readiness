@@ -1,13 +1,16 @@
 """The validation pipeline of open-finance-api-readiness as Airflow DAGs (decision 69).
 
 ci_pipeline         what CI runs after the platform is up: a validation run with its checks and
-                    business rules, its detection report gated; the operational history and job;
-                    the limits run and job. One DAG run, so one table of durations.
+                    business rules, its detection report gated; the revocation scenario; the
+                    operational history and job; the limits run and job. One DAG run, so one
+                    table of durations.
 validation_run      a validation run with its checks and the business rules (make validate
                     validator-smoke telemetry-smoke business-rules)
 detection_report    the detection report over runs, gated (make report-smoke RUNS=...)
 operational         a history and the operational job over it, gated (make history operational-smoke)
 limits              a limits run, its check and the limits job, gated (make limits limits-smoke limits-report)
+revocation          the revocation scenario (decision 73): how long each Accounts endpoint takes to
+                    refuse a revoked consent, failed unless pass (make revocation)
 
 campaign            a detection campaign (decision 70): a validation_run per seed with a preset's
                     rates, one detection report over all, CI's settings put back (make campaign,
@@ -42,9 +45,10 @@ COMMON = dict(
 
 with DAG("ci_pipeline", description="CI's validation pipeline, from the walk to the limits job", **COMMON):
     validation, run_id = p.walk_group(checks=True)
-    # The limits load restarts the first transmitter: after the walk and its checks.
+    # The limits load restarts the first transmitter: after the walk and its checks, and after
+    # the revocation scenario (it needs the transmitter's consents to stay).
     validation >> p.report_task(run_id)
-    validation >> p.limits_group()
+    validation >> p.revocation_task() >> p.limits_group()
     # Independent of the walk: its Spark jobs wait for the pool only.
     p.operational_group()
 
@@ -114,6 +118,17 @@ with DAG(
         "{{ params.seed }}", "{{ params.run_id }}",
         report="{{ params.report or ti.xcom_pull(task_ids='limits.load') }}", report_runs="{{ params.report_runs }}",
     )
+
+with DAG(
+    "revocation",
+    description="The revocation scenario: how long each endpoint takes to refuse a revoked consent",
+    params={
+        "lag": Param("", type="string", description="the proxy's revocation-lag: seconds or JSON (empty: off)"),
+        "settings": Param({}, type="object", description="REVOCATION_DEADLINE, _INTERVAL, _TIMEOUT, _WINDOW, _MAX_GAP"),
+    },
+    **COMMON,
+):
+    p.revocation_task()
 
 # Campaigns (decision 70): hours long, so no timeout of their own; make follows them.
 PRESETS = list(json.loads((p.ROOT / "infra/campaigns.json").read_text())["presets"])

@@ -2,8 +2,9 @@
 the response, labels each Open Finance exchange (docs/defects.md) and reports it as the server
 (docs/telemetry.md).
 
-Own endpoints, under /_proxy: healthz, run (settings and counters) and flush (write the
-buffered labels and reports now). Everything else, /mock/* included, goes to the transmitter.
+Own endpoints, under /_proxy: healthz, run (settings and counters), flush (write the
+buffered labels and reports now) and scenario (POST starts the revocation scenario's mode,
+DELETE ends it: decision 73). Everything else, /mock/* included, goes to the transmitter.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from .jws import Signer, decode, is_signed, strip
 from .labels import LabelSink
 from .limits import JSON_ERROR, LimitDefects
 from .payment_defects import SETTLEMENT, Memory, settlement_follow_up
+from .revocation_lag import LagDefect, RevocationLag, Settings as LagSettings, parse as parse_lag
 from .selection import choose, request_key
 from .status_reports import PATH as STATUS_PATH, ROUTE as STATUS_ROUTE, choose as choose_status, payments_of, reported
 from .telemetry import Parties, TelemetryMiddleware
@@ -53,9 +55,18 @@ def payment_ids(document: Any) -> set[str]:
 
 def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict[str, float], sink: LabelSink,
                flush_seconds: float = 5.0, parties: Parties = Parties(),
-               clock=lambda: datetime.now(timezone.utc), signer: Signer | None = None) -> Starlette:
+               clock=lambda: datetime.now(timezone.utc), signer: Signer | None = None,
+               revocation: LagSettings = LagSettings(), monotonic=None) -> Starlette:
     """`signer`: the transmitter's signing key of the Payments API (jws.py); without it the
-    classes that change a signed message do not apply."""
+    classes that change a signed message do not apply. `revocation`: the timed class
+    revocation-lag (revocation_lag.py, off by default; the scenario's mode sets it); `monotonic`
+    its clock (tests)."""
+    lag = RevocationLag(revocation) if monotonic is None else RevocationLag(revocation, monotonic)
+    # The revocation scenario's mode (POST /_proxy/scenario): every drawn class off, the timed
+    # class as asked, the labels and reports in a run of their own; the run it interrupts and
+    # the lag before it, put back by DELETE. No restart: the walk's run stays the proxy's.
+    off = {k: 0.0 for k in rates}
+    scenario: dict[str, Any] = {}
     # The server's PCM reports: same store and run as the labels; and the holder's payment status
     # reports (status_reports.py), written on POST /_proxy/flush.
     reports = LabelSink(sink.store, sink.run_id, sink.max_buffer, kind="pcm/server")
@@ -235,10 +246,18 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         occurrences[key] += 1
         injection, defect = None, None
         upstream_paid = {d["paymentId"] for d in paid_ids(ex.message)} if ex.route == "payments.create" else set()
-        refused = limit_defects.apply(ex, origin, clock())
+        lag.revoked(route, request.url.path, ex.upstream_status)
+        # A revoked consent still served (revocation-lag, timed: no draw).
+        stale = lag.stale(ex.consent, route, request.method, request.url.path, ex.query, ex.upstream_status,
+                          request.headers.get("x-fapi-interaction-id"))
+        active = off if scenario else rates
+        refused = None if stale or scenario else limit_defects.apply(ex, origin, clock())
         # A hidden settlement's account (settlement-not-reflected) is changed without a draw.
-        follow_up = None if refused else settlement_follow_up(ex)
-        chosen = None if refused or follow_up else choose(seed, rates, ex, occurrences[key])
+        follow_up = None if refused or stale or scenario else settlement_follow_up(ex)
+        chosen = None if refused or follow_up or stale else choose(seed, active, ex, occurrences[key])
+        if stale is not None:
+            defect, (injection, ex.status, ex.headers, stale_content) = LagDefect(), stale
+            ex.raw = stale_content
         if refused is not None:
             defect, injection = refused
         if follow_up is not None:
@@ -279,18 +298,19 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
                     "paymentStatus": "SCHD" if scheduled else "ACSC",
                     "paymentType": "SCHEDULED" if scheduled else "IMMEDIATE",
                     "eventDateTime": clock().astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")})
-        memory.observe(ex, request_key(seed, ex, occurrences[key]), rates.get(SETTLEMENT.id, 0.0))
+        memory.observe(ex, request_key(seed, ex, occurrences[key]), active.get(SETTLEMENT.id, 0.0))
         if route and route.startswith("payments"):
             served_payment_ids.update(payment_ids(ex.message if ex.message is not None else ex.body))
 
         if defect is None and ex.status == upstream_response.status_code:
-            return Response(upstream_response.content, upstream_response.status_code, ex.headers)
-        if ex.raw is not None:
+            content = upstream_response.content
+        elif ex.raw is not None:
             content = ex.raw
         elif ex.message is not None:  # a signed message changed: signed again (payment_defects.py)
             content = signer.sign(ex.message).encode()
         else:
             content = b"" if ex.body is None else json.dumps(ex.body, ensure_ascii=False, separators=(",", ":")).encode()
+        lag.remember(ex.consent, route, request.method, request.url.path, ex.query, ex.status, ex.headers, content)
         return Response(content, ex.status, ex.headers)
 
     async def healthz(request: Request) -> Response:
@@ -298,6 +318,8 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
 
     async def run(request: Request) -> Response:
         return JSONResponse({"run_id": sink.run_id, "seed": seed, "rates": rates, "labels_prefix": sink.prefix,
+                             "revocation_lag": dataclasses.asdict(lag.settings) if lag.settings.active else None,
+                             "scenario": {"run_id": sink.run_id, "of_run": scenario["run_id"]} if scenario else None,
                              "labels_written": sink.written, "reports_prefix": reports.prefix,
                              "reports_written": reports.written, **counters})
 
@@ -377,6 +399,31 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
                              "reports_written": reports.written, "reports_prefix": reports.prefix,
                              "status_reports_written": status_reports.written, "status_reports_prefix": status_reports.prefix})
 
+    async def scenario_mode(request: Request) -> Response:
+        """POST {"revocation_lag": seconds or JSON or null}: the scenario's mode, its labels and
+        reports in the run `<run>-revocation`; DELETE: back to the run and the settings before."""
+        if request.method == "POST":
+            if scenario:
+                return JSONResponse({"error": "a scenario is running"}, status_code=409)
+            payload = (await request.json()) if await request.body() else {}
+            raw = payload.get("revocation_lag") if isinstance(payload, dict) else None
+            try:
+                settings = parse_lag(raw if isinstance(raw, str) else json.dumps(raw) if raw is not None else None)
+            except ValueError as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            await sink.aflush()
+            await reports.aflush()
+            scenario.update(run_id=sink.run_id, lag=lag.settings)
+            sink.run_id = reports.run_id = f"{scenario['run_id']}-revocation"
+            lag.settings = settings
+        elif scenario:
+            await sink.aflush()
+            await reports.aflush()
+            sink.run_id = reports.run_id = scenario["run_id"]
+            lag.settings = scenario["lag"]
+            scenario.clear()
+        return await run(request)
+
     @contextlib.asynccontextmanager
     async def lifespan(app: Starlette):
         async def periodic() -> None:
@@ -403,5 +450,6 @@ def create_app(upstream: str | httpx2.AsyncBaseTransport, seed: int, rates: dict
         Route("/_proxy/healthz", healthz),
         Route("/_proxy/run", run),
         Route("/_proxy/flush", flush, methods=["POST"]),
+        Route("/_proxy/scenario", scenario_mode, methods=["POST", "DELETE"]),
         Route("/{path:path}", proxy, methods=methods),
     ], lifespan=lifespan, middleware=[Middleware(TelemetryMiddleware, sink=reports, parties=parties, current=current)])

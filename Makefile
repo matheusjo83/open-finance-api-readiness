@@ -103,7 +103,7 @@ include infra/kind/images.mk
 IMAGES_CACHE := .cache/images
 load_image = scripts/load-image.sh $(CLUSTER) $(1) $(2) $(IMAGES_CACHE)
 
-.PHONY: tools charts specs jars lint-specs check-requirements transmitter-test proxy-test validator-test cluster platform image \
+.PHONY: tools charts specs jars lint-specs check-requirements transmitter-test proxy-test validator-test revocation cluster platform image \
   transmitter-image transmitter-deploy transmitter-smoke proxy-image proxy-deploy proxy-smoke \
   institutions-apply institutions-deploy institutions-smoke institutions-campaign \
   security-test orchestration-test airflow-image airflow-deploy airflow-ui pipeline security-image security-render auth-deploy security-deploy conformance probes variants security-gaps security-reports \
@@ -464,6 +464,18 @@ validate: validator-image $(BIN)/uv
 	@# Fresh transmitters, every institution's proxy on the walk's run (decision 66), then the Job.
 	$(OPS) validate
 
+# The revocation scenario (backlog item 25, decision 73, docs/revocation.md): through the first
+# institution's gateway and proxy, how long each Accounts endpoint takes to refuse a consent once
+# its revocation (DELETE 204) is in hand; fails unless every endpoint blocks within the deadline
+# and stays blocked. Needs auth-deploy. REVOCATION_LAG sets the proxy's timed class
+# revocation-lag (seconds, or {"lag": s, "reopen_at": s, "reopen_for": s}: a demonstration of a
+# fail); REVOCATION_DEADLINE, _INTERVAL, _TIMEOUT, _WINDOW, _MAX_GAP the scenario's parameters
+# (seconds; defaults 5, 0.25, 2, 5, 1 in infra/k8s/revocation.yaml).
+REVOCATION_VARS = DEADLINE INTERVAL TIMEOUT WINDOW MAX_GAP
+revocation: validator-image $(BIN)/uv
+	$(OPS) revocation --lag '$(REVOCATION_LAG)' \
+	  $(foreach v,$(REVOCATION_VARS),$(if $(REVOCATION_$(v)),REVOCATION_$(v)=$(REVOCATION_$(v))))
+
 # Joins the last run's results with the proxy's labels: the contract layer must be exact.
 validator-smoke:
 	kubectl -n ofb exec -i deploy/proxy -- python - < scripts/validator_smoke.py
@@ -684,6 +696,7 @@ reports:
 	kubectl -n ofb exec -i deploy/proxy -- python - < scripts/collect_reports.py | tar -xzf - -C reports
 	-kubectl -n ofb logs job/contract-validator > reports/logs/contract-validator.log
 	-kubectl -n ofb logs job/limits-k6 --all-containers > reports/logs/limits-k6.log
+	-kubectl -n ofb logs job/revocation-scenario > reports/logs/revocation.log
 	-kubectl -n spark logs business-rules-driver > reports/logs/business-rules.log
 	-kubectl -n spark logs detection-report-driver > reports/logs/detection-report.log
 	@# The history's and the operational job's: their report is no longer in CI's step log since

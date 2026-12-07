@@ -170,6 +170,21 @@ def limits_group(seed="42", run_id=None, report=None, report_runs=None) -> TaskG
     return group
 
 
+def revocation_task():
+    """The revocation scenario (decision 73, make revocation): fails unless its verdict is pass;
+    not retried (a second run would be a second measurement, not the same one). The DAG run's
+    params `lag` and `settings`, when its DAG has them (the revocation DAG); CI's defaults
+    otherwise."""
+
+    @task(task_id="revocation", retries=0)
+    def revocation() -> str:
+        params = get_current_context()["params"]
+        settings = {k: str(v) for k, v in (params.get("settings") or {}).items()}
+        return steps.revocation(cluster(), ROOT, params.get("lag") or "", settings)
+
+    return revocation()
+
+
 # Campaigns (decision 70)
 
 # What a benchmark's run passes down to the runs it triggers (decision 71): the DAGs that take

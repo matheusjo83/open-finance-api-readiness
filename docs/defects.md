@@ -194,13 +194,31 @@ on `POST /_proxy/flush` and at shutdown. A failed write keeps the records for th
 | `defect_class`, `defect_layer` | The class and its layer, or null for a clean response |
 | `defect_variant`, `defect_target`, `defect_detail` | How it was broken: the variant, a JSON pointer (or `header:<name>`, `status`) and a before/after note |
 
+## The revocation scenario's mode and `revocation-lag`
+
+For the revocation scenario (decision 73, [revocation.md](revocation.md)), `POST /_proxy/scenario`
+puts the proxy in the scenario's mode, and `DELETE` puts it back to the run and settings it had,
+with no restart:
+
+- every drawn class is off (`consent-not-enforced` would serve the revoked consent at its rate);
+- the labels and PCM reports go to `<run>-revocation`;
+- the body's `revocation_lag` sets the timed class `revocation-lag`. It is business, not drawn,
+  and off unless set. For `lag` seconds after a `DELETE /consents/{id}` answered 204, a refused
+  (401) Accounts request with that consent's token is answered with the last 2XX the proxy served
+  for the same method, path, query and consent, with the request's own interaction id (variant
+  `lagging`). With `reopen_at` and `reopen_for`, it does the same again in that window after the
+  204 (variant `reopened`). The value is seconds (`7`) or JSON
+  (`{"lag": 1, "reopen_at": 7, "reopen_for": 1}`).
+
+`GET /_proxy/run` shows `scenario` (its run and the run it interrupted) and `revocation_lag`.
+
 ## Settings
 
 | Variable | Default | |
 |---|---|---|
 | `UPSTREAM` | `http://transmitter.ofb.svc` | The transmitter |
 | `DEFECT_SEED` | `218` | Seed of the selection (the CI run's; decision 57) |
-| `DEFECT_RATES` | the defaults above | JSON overrides |
+| `DEFECT_RATES` | the defaults above | JSON overrides; `off`: every class at 0 |
 | `RUN_ID` | generated | Label prefix |
 | `S3_ENDPOINT`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `LABELS_BUCKET`, `AWS_REGION` | SeaweedFS, `lakehouse` | Label store (`labels-credentials` Secret) |
 | `LABELS_FLUSH_SECONDS` | `5` | Write interval |

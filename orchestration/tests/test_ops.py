@@ -165,6 +165,41 @@ def test_a_campaign_starts_from_a_fresh_authorisation_server():
     assert fake.calls == [("restart", "security", "keycloak"), ("status", "keycloak")]
 
 
+class RevocationCluster(RecordingCluster):
+    def __init__(self, fail=False):
+        super().__init__({"proxy"})
+        self.fail = fail
+
+    def http_json(self, ns, name, url, method="GET", body=None):
+        self.calls.append((method, name, url.rsplit("/", 1)[-1], body))
+        return {"run_id": "r-1-revocation"}
+
+    def run_job(self, manifest, timeout, deadline=None, env=None):
+        self.calls.append(("job", manifest.name, env))
+        if self.fail:
+            raise OpsError("job ofb/revocation-scenario: Failed")
+
+
+def test_revocation_puts_the_proxy_in_the_scenarios_mode_and_back():
+    fake = RevocationCluster()
+    assert steps.revocation(fake, ROOT, '{"lag": 1}', {"REVOCATION_DEADLINE": "10"}) == "r-1-revocation"
+    assert fake.calls == [
+        ("DELETE", "proxy", "scenario", None),
+        ("POST", "proxy", "scenario", {"revocation_lag": '{"lag": 1}'}),
+        ("job", "revocation.yaml", {"REVOCATION_DEADLINE": "10"}),
+        ("DELETE", "proxy", "scenario", None),
+    ]
+
+
+def test_revocation_puts_the_proxy_back_when_the_verdict_is_not_pass():
+    fake = RevocationCluster(fail=True)
+    with pytest.raises(OpsError):
+        steps.revocation(fake, ROOT)
+    assert fake.calls[-1] == ("DELETE", "proxy", "scenario", None)
+    with pytest.raises(ValueError):
+        steps.revocation(fake, ROOT, settings={"DEADLINE": "1"})
+
+
 def test_presets():
     presets = json.loads((ROOT / "infra/campaigns.json").read_text())["presets"]
     assert set(presets) == {"reference", "focused", "payments", "status"}
@@ -191,3 +226,20 @@ def test_task_names_in_summaries():
 
     assert [key({"task_id": "plan", "map_index": m}) for m in ("", -1, "-1", None)] == ["plan"] * 4
     assert key({"task_id": "runs", "map_index": 0}) == key({"task_id": "runs", "map_index": "0"}) == "runs[0]"
+
+
+def test_every_file_the_steps_read_is_in_the_airflow_image():
+    """The tasks run in Airflow's image (OFAR_ROOT /opt/ofar): a repository file the steps read
+    and the image lacks fails only in the cluster (the revocation manifest did, once)."""
+    import re
+
+    dockerfile = (ROOT / "orchestration/Dockerfile").read_text()
+    allowed = (ROOT / "orchestration/Dockerfile.dockerignore").read_text().splitlines()
+    copied = {src for line in dockerfile.splitlines() if line.startswith("COPY ") for src in line.split()[1:-1]}
+    read = set()
+    for module in (ROOT / "orchestration/src/ofar_ops").glob("*.py"):
+        read |= set(re.findall(r'(?:root|ROOT) / "([^"]+)"', module.read_text()))
+    assert read, "no file read found"
+    for path in sorted(read):
+        assert path in copied or any(path.startswith(c.rstrip("/") + "/") for c in copied), path
+        assert f"!{path}" in allowed or any(f"!{c}" in allowed for c in copied if path.startswith(c.rstrip("/"))), path
