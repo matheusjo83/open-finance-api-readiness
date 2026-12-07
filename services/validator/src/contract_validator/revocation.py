@@ -78,7 +78,9 @@ class Settings:
     interval: float = 0.25  # seconds between two calls of one endpoint
     timeout: float = 2.0  # seconds one call may take (then a 408, unknown)
     window: float = 5.0  # seconds observed after the deadline, for a reopening
-    max_gap: float = 1.0  # the longest gap between conclusive answers still taken as observed
+    # The longest gap between conclusive answers still taken as observed: a reopening shorter than
+    # it can go unseen. 2 s holds on CI's four-vCPU runner, where a call took up to 1.25 s.
+    max_gap: float = 2.0
     token_margin: float = 30.0  # seconds the tokens must outlive the observation by
 
     @property
@@ -91,7 +93,7 @@ class Settings:
                  "timeout": "REVOCATION_TIMEOUT", "window": "REVOCATION_WINDOW", "max_gap": "REVOCATION_MAX_GAP"}
         values = {k: float(env[v]) for k, v in names.items() if env.get(v)}
         if "interval" in values and "max_gap" not in values:
-            values["max_gap"] = 4 * values["interval"]
+            values["max_gap"] = max(cls.max_gap, 2 * values["interval"])
         return cls(**values).checked()
 
     def checked(self) -> Settings:

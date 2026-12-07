@@ -85,7 +85,10 @@ sent before the block and the first block received. The report gives that window
 `resolution_seconds`: about one interval plus one call's latency. In the cluster a call through
 the gateway takes about 0.27 s (mTLS, and an introspection of the token at Keycloak on every
 call). With a 0.25 s interval the calls follow each other at about 0.3 s, and the resolution is
-about 0.5 s. A shorter interval does not help once it is below the call's latency. To judge a
+about 0.5 s. On CI's four-vCPU runner, with the detection report's Spark job running beside the
+scenario, a call took 0.6 to 1.25 s. A shorter interval does not help once it is below the call's
+latency. `max_gap` (2 s) is the other side of the measure: a reopening shorter than it can go
+unseen. With 1 s, the first CI run was inconclusive for gaps of 1.0 to 1.25 s. To judge a
 deadline of D seconds, take an interval well below D. A transition within one resolution of D
 can come out inconclusive, as it should.
 
@@ -112,7 +115,7 @@ the Accounts endpoints of a data consent.
 | `REVOCATION_INTERVAL` | `0.25` | Seconds between two calls of one endpoint |
 | `REVOCATION_TIMEOUT` | `2` | Seconds one call may take (then a 408, `unknown`) |
 | `REVOCATION_WINDOW` | `5` | Seconds observed after the deadline, for a reopening |
-| `REVOCATION_MAX_GAP` | `1` (4 intervals when only the interval is set) | The longest gap between conclusive answers still taken as observed |
+| `REVOCATION_MAX_GAP` | `2` (or 2 intervals, if more, when only the interval is set) | The longest gap between conclusive answers still taken as observed: a reopening shorter than it can go unseen |
 
 The defaults are in `infra/k8s/revocation.yaml`; `make revocation REVOCATION_DEADLINE=10`
 overrides one for a run. A configuration the tokens cannot cover (the access token lives 360 s),

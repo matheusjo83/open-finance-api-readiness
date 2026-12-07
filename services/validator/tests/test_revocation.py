@@ -125,9 +125,9 @@ def test_the_scenario_verdict_and_the_worst_block():
 
 
 def test_settings():
-    assert Settings().checked() == Settings(5.0, 0.25, 2.0, 5.0, 1.0)
-    env = {"REVOCATION_DEADLINE": "10", "REVOCATION_INTERVAL": "0.5"}
-    assert Settings.from_env(env) == Settings(deadline=10.0, interval=0.5, max_gap=2.0)
+    assert Settings().checked() == Settings(5.0, 0.25, 2.0, 5.0, 2.0)
+    env = {"REVOCATION_DEADLINE": "10", "REVOCATION_INTERVAL": "1.5"}
+    assert Settings.from_env(env) == Settings(deadline=10.0, interval=1.5, max_gap=3.0)
     for bad in ({"REVOCATION_INTERVAL": "6"}, {"REVOCATION_TIMEOUT": "0"}, {"REVOCATION_MAX_GAP": "0.1"}):
         with pytest.raises(ValueError):
             Settings.from_env(bad)

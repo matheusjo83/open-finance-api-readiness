@@ -40,14 +40,15 @@ spec:
             - { name: REVOCATION_INTERVAL, value: "0.25" }
             - { name: REVOCATION_TIMEOUT, value: "2" }
             - { name: REVOCATION_WINDOW, value: "5" }
-            - { name: REVOCATION_MAX_GAP, value: "1" }
+            - { name: REVOCATION_MAX_GAP, value: "2" }
             - { name: S3_ENDPOINT, value: "http://seaweedfs-all-in-one.storage.svc:8333" }
             - { name: RESULTS_BUCKET, value: lakehouse }
             - { name: AWS_REGION, value: us-east-1 }
           envFrom:
             - secretRef: { name: validator-credentials }
           resources:
-            requests: { cpu: 100m, memory: 128Mi }
+            # Its calls are timed: half a CPU's weight when the Spark jobs run beside it (CI).
+            requests: { cpu: 500m, memory: 128Mi }
             limits: { memory: 384Mi }
           securityContext:
             allowPrivilegeEscalation: false
