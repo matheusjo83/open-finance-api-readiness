@@ -26,22 +26,26 @@ s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name=os.e
 bucket = os.environ.get("LABELS_BUCKET", "lakehouse")
 
 
-def read(prefix: str) -> list[dict]:
-    records = []
+def lines(prefix: str):
+    """The records under `prefix`, one at a time: a large walk's exchanges (400 MB at 1,000
+    customers) do not fit the proxy pod's memory as a list (decision 72)."""
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
-            body = s3.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read().decode()
-            records += [json.loads(line) for line in body.splitlines()]
-    return records
+            for line in s3.get_object(Bucket=bucket, Key=obj["Key"])["Body"].iter_lines():
+                if line:
+                    yield line
 
 
-results = read(f"contract/run={run_id}/")
-exchanges = read(f"exchanges/run={run_id}/")
-labels = {r["interaction_id"]: r for r in read(f"labels/run={run_id}/")}
+# Only what the check uses: the exchanges are counted, the results and labels trimmed.
+results = [{"interaction_id": r["interaction_id"], "findings": bool(r["findings"]), "path": r["path"],
+            "rules": r["rules"]} for r in map(json.loads, lines(f"contract/run={run_id}/"))]
+exchanges = sum(1 for _ in lines(f"exchanges/run={run_id}/"))
+labels = {r["interaction_id"]: {"defect_class": r["defect_class"], "defect_layer": r["defect_layer"]}
+          for r in map(json.loads, lines(f"labels/run={run_id}/"))}
 if not results:
     sys.exit(f"no results under s3://{bucket}/contract/run={run_id}/")
-if len(exchanges) != len(results):
-    sys.exit(f"{len(results)} results but {len(exchanges)} exchanges")
+if exchanges != len(results):
+    sys.exit(f"{len(results)} results but {exchanges} exchanges")
 unlabelled = [r["interaction_id"] for r in results if r["interaction_id"] not in labels]
 if unlabelled:
     sys.exit(f"{len(unlabelled)} of {len(results)} results have no label")
@@ -50,7 +54,7 @@ outcome = collections.Counter()
 wrong = []
 for r in results:
     label = labels[r["interaction_id"]]
-    flagged, contract = bool(r["findings"]), label["defect_layer"] == "contract"
+    flagged, contract = r["findings"], label["defect_layer"] == "contract"
     outcome[(label["defect_class"] or "clean", "flagged" if flagged else "passed")] += 1
     if flagged != contract:
         wrong.append({"class": label["defect_class"], "path": r["path"], "rules": r["rules"]})

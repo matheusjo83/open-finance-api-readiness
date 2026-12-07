@@ -11,6 +11,7 @@ from pathlib import Path
 from .cluster import Cluster
 
 NS = "ofb"
+SECURITY_NS = "security"
 
 
 def proxy_run_id(cluster: Cluster, deployment: str = "proxy") -> str:
@@ -136,6 +137,15 @@ def size_transmitter(cluster: Cluster, customers: int, companies: int) -> None:
         "TRANSMITTER_CUSTOMERS": str(customers), "TRANSMITTER_COMPANIES": str(companies),
     })
     cluster.rollout_status(NS, "transmitter")
+
+
+def fresh_authorisation_server(cluster: Cluster) -> None:
+    """Keycloak restarted before a campaign: its sessions last a consent (366 days, 8.1 item 11),
+    so a walk's stay in memory after it ends; a 1,000-customer walk left 1.7 GB of them, and the
+    next walk on the same pod would have passed its 2Gi (decision 72). It imports the realms
+    afresh at every start."""
+    cluster.restart(SECURITY_NS, "keycloak")
+    cluster.rollout_status(SECURITY_NS, "keycloak", timeout=360)
 
 
 def configure_run(cluster: Cluster, root: Path, seed: int, run_id: str, rates: dict | None) -> None:

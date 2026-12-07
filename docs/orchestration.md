@@ -75,7 +75,8 @@ A campaign triggers the single-run DAG once per seed:
 
 `campaign` (decision 70):
 
-1. Sizes the first transmitter (`customers`, `companies`).
+1. Restarts Keycloak, which drops the sessions of earlier walks (they last a consent, decision 72),
+   and sizes the first transmitter (`customers`, `companies`).
 2. Triggers one `validation_run` per seed, with the run id `<name>-seed<k>` and the preset's rates.
    A `configure` task sets the first proxy's seed, run id and rates. Every other deployed
    institution's proxy gets the seed plus 1000 times its place in `infra/institutions.json`.

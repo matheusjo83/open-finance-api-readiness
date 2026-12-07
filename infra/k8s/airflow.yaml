@@ -50,6 +50,33 @@ roleRef:
   kind: Role
   name: airflow-pipeline
 ---
+# security: Keycloak restarted before a campaign (ofar_ops.steps.fresh_authorisation_server,
+# decision 72), and nothing else there.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: airflow-pipeline
+  namespace: security
+rules:
+  - apiGroups: [apps]
+    resources: [deployments]
+    resourceNames: [keycloak]
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: airflow-pipeline
+  namespace: security
+subjects:
+  - kind: ServiceAccount
+    name: airflow-scheduler
+    namespace: airflow
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: airflow-pipeline
+---
 # spark: the SparkApplications (created, followed, deleted before the next of the same name) and
 # their driver pods' logs and events.
 apiVersion: rbac.authorization.k8s.io/v1

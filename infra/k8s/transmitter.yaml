@@ -54,8 +54,10 @@ spec:
             httpGet: { path: /healthz, port: http }
             periodSeconds: 2
           resources:
+            # The dataset is held in memory: about 65 MiB plus 0.23 MiB a customer (290 MiB at
+            # 1,000, 740 MiB at 3,000). 1Gi lets a benchmark walk size it up (decision 72).
             requests: { cpu: 50m, memory: 96Mi }
-            limits: { memory: 256Mi }
+            limits: { memory: 1Gi }
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

@@ -32,6 +32,16 @@ operational_job = load("operational_job", JOBS / "operational" / "job.py")
 detection = load("detection", JOBS / "operational" / "detection.py")
 
 
+def test_shuffle_partitions_follow_the_volume(spark, history):
+    source, run_id = history
+    size = operational_job.run_bytes(spark, source, run_id)
+    assert 0 < size < operational_job.LARGE_BYTES
+    assert operational_job.run_bytes(spark, source, "no-such-run") == 0
+    # CI's volume keeps the other jobs' 4; past 4 GiB of reports, 64 (decision 72).
+    assert operational_job.shuffle_partitions(size) == 4
+    assert operational_job.shuffle_partitions(3 << 30) == 4 and operational_job.shuffle_partitions(28 << 30) == 64
+
+
 def test_reproduces_every_label(spark, history, capsys):
     source, run_id = history
     assert operational_job.main(["--run-id", run_id, "--source", source, "--requirements", str(REQUIREMENTS),

@@ -37,6 +37,11 @@ RESOURCE_SERVER_CLIENT = "ofar-transmitter"
 # FAPIBrazilValidateExpiresIn fails below 300.
 ACCESS_TOKEN_SECONDS = 360
 PAR_REQUEST_URI_SECONDS = 120
+# A refresh token lives no shorter than its consent (8.1 item 11). Keycloak ends it with the user
+# session, idle after 30 minutes by default: a walk of 1,000 customers took 78 minutes and its first
+# customer's refresh was refused (decision 72). The sessions last the transmitter's longest consent
+# (MAX_VALIDITY, 365 days) and a day more.
+SESSION_SECONDS = 366 * 24 * 3600
 # The probes' client (probes.py): its tokens expire in seconds, so the probe of an expired token
 # need not wait the realm's 360. A fixture of the detectors, not a receiver.
 PROBE_CLIENT = "ofar-probe"
@@ -198,6 +203,8 @@ def build(manifest: dict, suite_base: str, cpf: str, default_scopes: Path = DEFA
         "sslRequired": "all",
         "registrationAllowed": False,
         "accessTokenLifespan": ACCESS_TOKEN_SECONDS,
+        "ssoSessionIdleTimeout": SESSION_SECONDS,
+        "ssoSessionMaxLifespan": SESSION_SECONDS,
         "defaultSignatureAlgorithm": "PS256",
         # No refresh token rotation (v2.2.0 5.1 item 13); also enforced by the client profile.
         "revokeRefreshToken": False,

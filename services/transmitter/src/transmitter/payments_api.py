@@ -150,6 +150,13 @@ def register(app: FastAPI, ctx: Context) -> None:
         return {"data": consent_data(consent, read), "links": {"self": link(f"{PAYMENTS}/consents/{consent.consent_id}")},
                 "meta": {"requestDateTime": fmt(clock())}}
 
+    # The items of GET /consents/{consentId}/pix/payments: the eleven fields the schema requires,
+    # nothing more. It declares no rejectionReason nor cancellation (docs/spec-findings.md); a
+    # rejected payment's reason sent there was the only result of a 1,000-customer walk to disagree
+    # with its label (decision 72).
+    LISTED = ("paymentId", "endToEndId", "consentId", "creationDateTime", "statusUpdateDateTime", "status",
+              "localInstrument", "payment", "creditorAccount", "cnpjInitiator", "debtorAccount")
+
     def payment_data(payment: Payment, full: bool) -> dict:
         asked = payment.request
         data = {
@@ -222,7 +229,8 @@ def register(app: FastAPI, ctx: Context) -> None:
             except ValueError:
                 raise ctx.error(400, "PARAMETRO_INVALIDO", "Parâmetro inválido", f"{name} fora do formato.") from None
         start, end = bounds
-        rows = [payment_data(p, full=True) for p in store.of_consent(consent_id, clock())
+        rows = [{k: v for k, v in payment_data(p, full=True).items() if k in LISTED}
+                for p in store.of_consent(consent_id, clock())
                 if (start is None or p.created.date() >= start) and (end is None or p.created.date() <= end)]
         return signed(request, {"data": rows, "links": {"self": link(f"{PAYMENTS}/consents/{consent_id}/pix/payments")},
                                 "meta": {"requestDateTime": fmt(clock())}}, 200)

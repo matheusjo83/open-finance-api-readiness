@@ -66,7 +66,8 @@ def test_benchmark_job(spark, tmp_path, capsys):
         task_end("1", 130_000, reason="ExecutorLostFailure"),
         task_end("2", 160_000),
         {"Event": "SparkListenerExecutorRemoved", "Executor ID": "1",
-         "Removed Reason": "The executor with id 1 exited with exit code 137(SIGKILL, possible container OOM)."},
+         "Removed Reason": "The executor with id 1 exited with exit code 137(SIGKILL, possible container OOM).\n"
+                           "\t exit code: 137\n\t termination reason: OOMKilled"},
     ])
     write_log(logs / "spark-other", [
         {"Event": "SparkListenerApplicationStart", "App Name": "history", "App ID": "spark-other", "Timestamp": 1},
@@ -108,7 +109,7 @@ def test_benchmark_job(spark, tmp_path, capsys):
     # Killed: no end, its duration up to its last task, the lost executor's reason kept.
     assert not killed["ended"] and killed["seconds"] == 60.0
     assert killed["failed_tasks"] == 1 and killed["executors_removed"] == 1
-    assert "exit code 137" in killed["removed_reasons"]
+    assert killed["removed_reasons"] == "The executor with id 1 exited with exit code 137(SIGKILL, possible container OOM)."
 
     store = {(r["kind"], r["place"]): (r["bytes"], r["files"]) for r in
              benchmark.storage(spark, f"file://{source}", collected["points"], tables=False).collect()}

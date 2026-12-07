@@ -31,17 +31,22 @@ s3 = boto3.client("s3", endpoint_url=os.environ["S3_ENDPOINT"], region_name=os.e
 bucket = os.environ.get("LABELS_BUCKET", "lakehouse")
 
 
-def read(prefix: str) -> list[dict]:
-    records = []
+def read(prefix: str):
+    """The records under `prefix`, one at a time: a large walk's reports do not fit the proxy pod's
+    memory as lists of whole records (decision 72)."""
     for page in s3.get_paginator("list_objects_v2").paginate(Bucket=bucket, Prefix=prefix):
         for obj in page.get("Contents", []):
-            body = s3.get_object(Bucket=bucket, Key=obj["Key"])["Body"].read().decode()
-            records += [json.loads(line) for line in body.splitlines()]
-    return records
+            for line in s3.get_object(Bucket=bucket, Key=obj["Key"])["Body"].iter_lines():
+                if line:
+                    yield json.loads(line)
+
+
+# Only the fields the checks below read.
+KEPT = (*PAIRING_FIELDS, "fapiInteractionId", "processTimespan", "httpMethod", "endpoint")
 
 
 def by_interaction(side: str) -> dict[str, dict]:
-    reports = [r["report"] for r in read(f"pcm/{side}/run={run_id}/")]
+    reports = [{k: r["report"].get(k) for k in KEPT} for r in read(f"pcm/{side}/run={run_id}/")]
     if not reports:
         sys.exit(f"no reports under s3://{bucket}/pcm/{side}/run={run_id}/")
     out = {r.get("fapiInteractionId"): r for r in reports}

@@ -63,8 +63,11 @@ spec:
             periodSeconds: 3
             failureThreshold: 100
           resources:
+            # 2Gi, not 1Gi: the sessions now last a consent (366 days, 8.1 item 11), so a walk's
+            # sessions stay in memory to its end; at 1,000 customers Keycloak was OOMKilled at 1Gi
+            # (decision 72).
             requests: { cpu: 250m, memory: 512Mi }
-            limits: { memory: 1Gi }
+            limits: { memory: 2Gi }
           volumeMounts:
             - { name: tls, mountPath: /tls, readOnly: true }
             - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }

@@ -236,6 +236,7 @@ def campaign_tasks(rates_root: Path = ROOT) -> None:
     @task(retries=1)
     def size() -> None:
         params = get_current_context()["params"]
+        steps.fresh_authorisation_server(cluster())
         steps.size_transmitter(cluster(), int(params["customers"]), int(params["companies"]))
 
     @task(trigger_rule=TriggerRule.ALL_DONE, retries=1)

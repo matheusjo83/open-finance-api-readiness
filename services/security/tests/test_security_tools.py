@@ -202,6 +202,8 @@ def test_the_realm_follows_fapi_br(built):
     assert 300 <= r["accessTokenLifespan"] <= 900                            # 5.1 item 11
     assert int(r["attributes"]["parRequestUriLifespan"]) >= 120              # 5.1 item 16
     assert r["revokeRefreshToken"] is False                                  # no rotation (5.1 item 13)
+    # Refresh tokens end with the user session: it lasts at least a consent (8.1 item 11).
+    assert r["ssoSessionIdleTimeout"] >= 365 * 24 * 3600 and r["ssoSessionMaxLifespan"] >= 365 * 24 * 3600
     profile = r["clientProfiles"]["profiles"][0]
     assert {e["executor"] for e in profile["executors"]} == {"pkce-enforcer", "suppress-refresh-token-rotation"}
     policy = r["clientPolicies"]["policies"][0]
