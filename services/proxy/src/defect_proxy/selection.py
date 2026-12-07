@@ -25,9 +25,12 @@ from .status_reports import STATUS_CATALOGUE, check_rates as check_status_rates
 def parse_rates(raw: str | None) -> dict[str, float]:
     """Per-class rates: the defaults, overridden by a JSON object (DEFECT_RATES). The response
     classes and the limit classes are two draws: the limit classes add up to at most 1, and so
-    do the response classes that can apply to one route (route_total)."""
+    do the response classes that can apply to one route (route_total). `off`: every class at 0
+    (the revocation scenario's proxy, decision 73)."""
     rates = ({d.id: d.default_rate for d in CATALOGUE} | {d.id: d.default_rate for d in LIMIT_CATALOGUE}
              | {d.id: d.default_rate for d in STATUS_CATALOGUE})
+    if raw and raw.strip() == "off":
+        return {k: 0.0 for k in rates}
     if raw:
         override = json.loads(raw)
         unknown = set(override) - set(rates)

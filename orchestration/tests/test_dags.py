@@ -18,7 +18,7 @@ def test_no_import_errors(bag):
     assert bag.import_errors == {}
     assert set(bag.dag_ids) == {
         "ci_pipeline", "validation_run", "detection_report", "operational", "limits",
-        "campaign", "operational_campaign", "limits_campaign", "benchmark",
+        "campaign", "operational_campaign", "limits_campaign", "benchmark", "revocation",
     }
 
 
@@ -33,7 +33,10 @@ def test_ci_pipeline_order(bag):
     assert upstream(dag, "validation.business_rules") == {"validation.telemetry_smoke"}
     # The report and the limits load after the whole walk (the load restarts the transmitter).
     assert upstream(dag, "detection_report") == {"validation.business_rules"}
-    assert upstream(dag, "limits.load") == {"validation.business_rules"}
+    # The revocation scenario after the walk, before the limits load (which restarts the
+    # transmitter its consents live in).
+    assert upstream(dag, "revocation") == {"validation.business_rules"}
+    assert upstream(dag, "limits.load") == {"revocation"}
     assert upstream(dag, "limits.limits") == {"limits.limits_smoke"}
     # The operational history starts with the walk; only the Spark pool orders it.
     assert upstream(dag, "operational.history") == set()
@@ -196,3 +199,9 @@ def test_benchmark_dag(bag):
     for child in ("validation_run", "operational", "campaign"):
         assert {"event_log", "benchmark", "point"} <= set(bag.dags[child].params)
     assert "walk_deadline" in bag.dags["validation_run"].params and "walk_deadline" in bag.dags["campaign"].params
+
+
+def test_revocation_dag(bag):
+    dag = bag.dags["revocation"]
+    assert dag.task_ids == ["revocation"] and dag.get_task("revocation").retries == 0
+    assert set(dag.params) == {"lag", "settings"}

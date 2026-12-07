@@ -181,6 +181,24 @@ make validator-smoke   # joins its results with the proxy's labels, prints the o
 
 See [docs/validator.md](docs/validator.md) for the walk, the rules and the result format.
 
+## Revocation scenario
+
+How long each Accounts endpoint takes to refuse a consent once its revocation (the DELETE's 204)
+is in hand (backlog item 25, v4.3.0). The six endpoints are observed in parallel every 0.25 s.
+A control consent witnesses that the refusals come from the revocation and not from the tokens
+or the gateway. The run fails when data is served at or past the 5 s deadline or after the block,
+and is inconclusive when the evidence cannot tell. The 5 s are the lab's tolerance for the
+"de forma imediata" of Resolução Conjunta nº 1/2020, art. 15, § 3º, II. It runs in CI's pipeline.
+
+```bash
+make revocation                      # the transmitter as it is: every endpoint blocked at 0.28 s
+make revocation REVOCATION_LAG=7     # the proxy keeps serving the revoked consent for 7 s: fail
+make revocation REVOCATION_DEADLINE=2 REVOCATION_INTERVAL=0.1
+```
+
+See [docs/revocation.md](docs/revocation.md) for T0, the classification, the verdicts and the
+precision of the measure.
+
 ## Telemetry
 
 The validator and the proxy also report every exchange as the client and the server would to the

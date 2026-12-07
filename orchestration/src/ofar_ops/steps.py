@@ -173,3 +173,30 @@ def restore_defaults(cluster: Cluster) -> None:
     cluster.set_env(NS, "proxy", {"DEFECT_SEED": str(DEFAULT_SEED), "RUN_ID": None, "DEFECT_RATES": ""})
     size_transmitter(cluster, DEFAULT_CUSTOMERS, DEFAULT_COMPANIES)
     cluster.rollout_status(NS, "proxy")
+
+
+# The revocation scenario's settings make passes on (docs/revocation.md).
+REVOCATION_SETTINGS = ("REVOCATION_DEADLINE", "REVOCATION_INTERVAL", "REVOCATION_TIMEOUT", "REVOCATION_WINDOW",
+                       "REVOCATION_MAX_GAP")
+SCENARIO_URL = "http://localhost:8080/_proxy/scenario"
+
+
+def revocation(cluster: Cluster, root: Path, lag: str = "", settings: dict[str, str] | None = None) -> str:
+    """The revocation scenario (decision 73): the first proxy in the scenario's mode (its drawn
+    classes off, which would answer for the transmitter: consent-not-enforced serves a revoked
+    consent at its rate; the timed class revocation-lag as asked, empty: off, the transmitter
+    measured as it is; labels in the run `<run>-revocation`), the scenario's Job, then the proxy
+    back to its run, even when the Job fails. No restart: the walk's run stays the proxy's (make
+    reports collects it). Returns the scenario's run id. Fails, after printing the Job's log,
+    when the verdict is not pass."""
+    unknown = set(settings or {}) - set(REVOCATION_SETTINGS)
+    if unknown:
+        raise ValueError(f"revocation: unknown settings {sorted(unknown)}")
+    cluster.http_json(NS, "proxy", SCENARIO_URL, method="DELETE")  # a mode an aborted run left on
+    run_id = cluster.http_json(NS, "proxy", SCENARIO_URL, method="POST", body={"revocation_lag": lag or None})["run_id"]
+    try:
+        cluster.say(f"revocation scenario: run {run_id}, proxy classes off, revocation-lag {lag or 'off'}")
+        cluster.run_job(root / "infra/k8s/revocation.yaml", 360, env={k: v for k, v in (settings or {}).items() if v})
+        return run_id
+    finally:
+        cluster.http_json(NS, "proxy", SCENARIO_URL, method="DELETE")

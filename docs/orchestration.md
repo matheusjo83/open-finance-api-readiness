@@ -33,11 +33,12 @@ demand.
 
 | DAG | What it runs | make |
 |---|---|---|
-| `ci_pipeline` | CI's steps, from the walk to the limits job, as one run | `make pipeline` |
+| `ci_pipeline` | CI's steps, from the walk to the limits job, as one run (the revocation scenario between them) | `make pipeline` |
 | `validation_run` | a walk (optionally with a seed, a run id and rates), its checks, the business rules | |
 | `detection_report` | the detection report over runs, gated | |
 | `operational` | a 90-day history and the operational job, gated | |
 | `limits` | a limits run, its check and the limits job, gated | |
+| `revocation` | the revocation scenario (params `lag`, `settings`), failed unless pass ([revocation.md](revocation.md)) | `make revocation` (direct) |
 | `campaign` | a `validation_run` per seed, one report over all, CI's settings put back | `make campaign` and its kinds |
 | `operational_campaign` | an `operational` run per seed, one report over all, gated | `make operational-campaign` |
 | `limits_campaign` | a `limits` run per seed, one report over all, gated | `make limits-campaign` |

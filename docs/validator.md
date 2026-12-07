@@ -116,6 +116,10 @@ The defects the proxy draws depend on the requests (decision 17), and the walk i
 runs over the same seed see the same defects. A defect can also change the walk. For example,
 a removed `links.next` ends the pagination early.
 
+The revocation scenario (`python -m contract_validator.revocation`, decision 73) reuses the
+walk's client, flows and contract rules for another question: how long each endpoint takes to
+refuse a revoked consent ([revocation.md](revocation.md)).
+
 ## Rules
 
 | Rule | Severity | What it checks |

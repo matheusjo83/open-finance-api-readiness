@@ -91,8 +91,12 @@ class StandIn:
     def client_token(self, renewed: bool = False, scope: str = "consents") -> str:
         return CLIENT_TOKEN_RENEWED if renewed else CLIENT_TOKEN
 
-    def consent_token(self, consent: str, cpf: str, product: str = "accounts") -> str:
+    def consent_token(self, consent: str, cpf: str, product: str = "accounts", min_seconds: float = 30) -> str:
         return consent
+
+    def seconds_left(self, consent: str) -> float | None:
+        """How long the consent's token stays valid: the stand-in's never expires."""
+        return None
 
     def authorise(self, consent: str, cpf: str, product: str = "accounts") -> None:
         """The customer's approval (a business consent's: the representative's)."""
@@ -285,16 +289,22 @@ class Keycloak:
             grant = self._client_grants[scope] = Grant(body["access_token"], time.time() + body["expires_in"], None)
         return grant.access
 
-    def consent_token(self, consent: str, cpf: str, product: str = "accounts") -> str:
+    def consent_token(self, consent: str, cpf: str, product: str = "accounts", min_seconds: float = 30) -> str:
+        """The consent's access token, refreshed (or a new login) when it has less than
+        `min_seconds` left (the revocation scenario asks for its whole observation)."""
         grant = self._grants.get(consent)
-        if grant is not None and grant.expires - time.time() < 30 and grant.refresh:
+        if grant is not None and grant.expires - time.time() < min_seconds and grant.refresh:
             body = self.token_request({"grant_type": "refresh_token", "refresh_token": grant.refresh})
             grant = self._grants[consent] = Grant(body["access_token"], time.time() + body["expires_in"],
                                                   body.get("refresh_token", grant.refresh))
-        if grant is None or grant.expires - time.time() < 30:
+        if grant is None or grant.expires - time.time() < min_seconds:
             self.authorise(consent, cpf, product)
             grant = self._grants[consent]
         return grant.access
+
+    def seconds_left(self, consent: str) -> float | None:
+        grant = self._grants.get(consent)
+        return None if grant is None else grant.expires - time.time()
 
     def authorise(self, consent: str, cpf: str, product: str = "accounts") -> None:
         """The customer's authorisation of `consent`: PAR, login, grant, code for tokens.
