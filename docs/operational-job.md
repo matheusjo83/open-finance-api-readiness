@@ -26,6 +26,13 @@ after the transaction's.
 The institution's view of an exchange is the client's report, or the server's when the client's
 is missing (Manual de APIs 5.3.2 VI and VII, 5.4.2 IV and V).
 
+## Volume
+
+The job sizes the run's reports before reading them. Up to 4 GiB it uses 4 shuffle partitions, as
+the other jobs; past that, 64. Its executor has a 1536m overhead (a pod of 2.5 GiB). A full day
+of reports (1440x20, 57 million, 28 GB of JSON) runs in 3,310 s on kind with no executor lost;
+with 4 partitions and 768m it was OOMKilled (decision 72, [benchmark.md](benchmark.md)).
+
 ## Tables
 
 All in `lake.ofb`, partitioned by `run_id`.
