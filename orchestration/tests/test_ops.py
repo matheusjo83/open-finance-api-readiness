@@ -119,7 +119,10 @@ class RecordingCluster:
     def set_env(self, ns, name, values):
         self.calls.append(("set", name, values))
 
-    def rollout_status(self, ns, name):
+    def restart(self, ns, name):
+        self.calls.append(("restart", ns, name))
+
+    def rollout_status(self, ns, name, timeout=180):
         self.calls.append(("status", name))
 
     def say(self, text):
@@ -154,6 +157,12 @@ def test_restore_defaults_puts_ci_settings_back():
         ("status", "transmitter"),
         ("status", "proxy"),
     ]
+
+
+def test_a_campaign_starts_from_a_fresh_authorisation_server():
+    fake = RecordingCluster(set())
+    steps.fresh_authorisation_server(fake)
+    assert fake.calls == [("restart", "security", "keycloak"), ("status", "keycloak")]
 
 
 def test_presets():

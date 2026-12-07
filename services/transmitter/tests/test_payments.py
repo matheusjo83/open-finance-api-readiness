@@ -264,6 +264,10 @@ def test_a_payment_beyond_the_balance_is_rejected(api, app, person, today, clock
     data = read_payment(api, payment_id)
     assert data["status"] == "RJCT" and data["rejectionReason"]["code"] == "SALDO_INSUFICIENTE"
     assert not any(t.transaction_id.endswith("-P00001") for t in account.transactions)
+    # The consent's list carries the eleven fields its schema requires: no rejectionReason.
+    assert api.get(f"{PAYMENTS}/consents/{consent_id}/pix/payments").status_code == 200
+    (listed,) = message(api)["data"]
+    assert listed["status"] == "RJCT" and "rejectionReason" not in listed and len(listed) == 11
 
 
 def test_a_payment_diverging_from_its_consent_consumes_it(api, app, person, today):

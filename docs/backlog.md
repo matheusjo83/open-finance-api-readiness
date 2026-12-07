@@ -184,15 +184,12 @@ each depends on and the questions its design must answer. Suggested order: 22 to
   DAGs, presets in `infra/campaigns.json`, the bash campaign scripts gone; an equivalence campaign
   of the three institutions (8 seeds) with the reference's volume and figures. Campaigns vary the
   seed, not a date: no backfills. The proxy-smoke retry was done in item 17.
-- [ ] **24. Scale benchmark**: what the jobs cost at a real receiver's volume.
-  - Scope: the 90-day history at full volume (about 57 million reports), the walk with thousands
-    of customers and companies, and the business rules and the report over them; time, memory
-    and storage per volume, as a curve.
-  - Measures where kind on a laptop stops and what would change on a real cluster (partitions,
-    the memory of decision 35).
-  - Questions: the machine (a laptop is the ceiling of kind; a second node or a cloud cluster);
-    which volumes are worth measuring.
-  - Decided (2026-12-02): kind on this laptop only; history points 30x3 to 1440x20, walk points 5
-    to 1,000 customers; one tuning round. PR 1 (decision 71): the instrumentation, the
-    `benchmark` DAG and job, validated on the small points ([docs/benchmark.md](benchmark.md)).
-    PR 2: the full round, the tuning and the conclusions.
+- [x] **24. Scale benchmark** (v4.2.0): what the jobs cost at a real receiver's volume
+  ([benchmark.md](benchmark.md)). Designed on 2026-12-02: kind on this laptop only; history points
+  30x3 to 1440x20, walk points 5 to 1,000 customers; one tuning round; two PRs. PR 1 (decision 71):
+  the instrumentation, the `benchmark` DAG and job. PR 2 (72): the reference round. The
+  operational job broke at a full day of reports (its executor OOMKilled off the heap) and was
+  tuned with 64 partitions and a 1536m overhead (3,310 s, no executor lost). The walk of 1,000
+  customers met four limits outside Spark, among them Keycloak ending refresh tokens with
+  30-minute sessions, against FAPI-BR 8.1 item 11. It also found a transmitter defect no smaller
+  walk had shown. 3,000 customers and a real cluster are extrapolated, not run.

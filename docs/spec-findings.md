@@ -68,6 +68,7 @@ Found by the transmitter's tests against the schemas (decision 54):
 - **The items of `GET /consents/{consentId}/pix/payments`** require eleven fields
   (`localInstrument`, `payment`, `creditorAccount`, `cnpjInitiator`, `debtorAccount` among them)
   but declare the properties of only four (`paymentId`, `endToEndId`, `status`,
-  `statusUpdateDateTime`). The transmitter sends all eleven; a strict rule for undeclared fields
-  would have to treat the seven as declared.
+  `statusUpdateDateTime`). The transmitter sends all eleven and nothing more; a strict rule for
+  undeclared fields would have to treat the seven as declared. It sent a rejected payment's
+  `rejectionReason` there too, until a walk of 1,000 customers met one (decision 72).
 

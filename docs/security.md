@@ -74,6 +74,7 @@ platform job, for the walk), the suite in `infra/k8s/security.yaml`.
 | `code id_token` (item 12) | the implicit flow on (Keycloak needs it for the hybrid response type) |
 | Access tokens of 300 to 900 s (item 11) | 360 s (at 300, Keycloak's `expires_in` is 299 when a second turns between issuing and answering: the suite's `FAPIBrazilValidateExpiresIn` failed the baseline on CI once) |
 | Refresh tokens without rotation (item 13) | executor `suppress-refresh-token-rotation` |
+| Refresh tokens no shorter than the consent (8.1 item 11) | `ssoSessionIdleTimeout` and `ssoSessionMaxLifespan` of 366 days (Keycloak's idle default of 30 minutes ended a long walk's refresh tokens, decision 72) |
 | acr `urn:brasil:openbanking:loa2` (item 6) | `acr.loa.map` of the realm and clients |
 | id_token encrypted with RSA-OAEP and A256GCM (5.1.1, 6.3) | `id.token.encrypted.response.*`; the SIG uses A128GCM |
 | JWS with PS256 (6.2) | every signature: client assertions, request objects, access and id tokens |

@@ -119,7 +119,9 @@ def apps(ev: DataFrame, benchmark: str) -> DataFrame:
     ])
     lost = (ev.where(F.col("Event") == "SparkListenerExecutorRemoved")
             .groupBy("file").agg(F.count(F.lit(1)).alias("executors_removed"),
-                                 F.concat_ws(" | ", F.collect_set("Removed Reason")).alias("removed_reasons")))
+                                 # The reason's first line: Kubernetes appends the pod's state on more.
+                                 F.concat_ws(" | ", F.collect_set(F.trim(F.split("Removed Reason", "\\n")[0])))
+                                 .alias("removed_reasons")))
     out = (env.join(start, "file", "left").join(end, "file", "left").join(task_sums, "file", "left")
            .join(per_side, "file", "left").join(lost, "file", "left"))
     last = F.coalesce("end_ms", "last_task_ms", "start_ms")

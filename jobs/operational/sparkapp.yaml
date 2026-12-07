@@ -23,11 +23,15 @@ spec:
       - local:///opt/jobs/operational/pcm_metrics.py
       - local:///opt/jobs/operational/detection.py
   sparkConf:
-    spark.sql.shuffle.partitions: "4"
+    # 64, not the other jobs' 4: at a full day of reports (1440x20, 57 million) the pairing join
+    # and the daily windows put several GB in each of 4 partitions and the executor was killed
+    # for its memory (decision 72). Adaptive execution merges the small ones back at CI's volume.
+    spark.sql.shuffle.partitions: "64"
+    spark.sql.adaptive.coalescePartitions.enabled: "true"
     spark.sql.session.timeZone: UTC
   restartPolicy:
     type: Never
-  # As the other jobs: 1g of heap, 768m of overhead (decisions 35 and 37).
+  # The driver as the other jobs: 1g of heap, 768m of overhead (decisions 35 and 37).
   driver:
     cores: 1
     memory: 1g
@@ -42,7 +46,10 @@ spec:
     instances: 1
     cores: 1
     memory: 1g
-    memoryOverhead: 768m
+    # 1536m, not 768m: at a full day of reports (1440x20) the executor's off-heap use (shuffle
+    # buffers, Parquet and S3 reads) took the container past 1792Mi and it was OOMKilled even
+    # with 64 partitions (decision 72). The heap stays at 1g; only the pod limit grows (2.5Gi).
+    memoryOverhead: 1536m
     envFrom:
       - configMapRef:
           name: lakehouse-config
