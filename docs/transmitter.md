@@ -23,7 +23,7 @@ replaces openapi-mock.
 | | `GET .../accounts/{accountId}/overdraft-limits` | implemented (`{}` when the account has none) |
 | Payments 5.0.0 | `POST /open-banking/payments/v5/consents` | implemented (Pix immediate and single scheduled, MANU and DICT) |
 | | `GET .../consents/{consentId}` | implemented |
-| | `GET .../consents/{consentId}/pix/payments` | implemented (`startDate`, `endDate`) |
+| | `GET .../consents/{consentId}/pix/payments` | implemented (`startDate`, `endDate`; each item the eleven fields its schema requires, nothing more, decision 72) |
 | | `PATCH .../consents/{consentId}/pix/payments` | implemented (cancels the consent's scheduled payments) |
 | | `POST .../pix/payments` | implemented (one payment per consent) |
 | | `GET .../pix/payments/{paymentId}` | implemented |

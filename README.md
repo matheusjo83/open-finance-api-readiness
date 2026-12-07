@@ -28,6 +28,7 @@ for the tool choices.
 | Detection report | PySpark 3.5.9 (`jobs/report`) | Precision and recall per layer, class and rule against the labels |
 | History | PySpark 3.5.9 (`jobs/history`) | 90 days of PCM reports of both sides with operational defects, and their labels |
 | Operational job | PySpark 3.5.9 (`jobs/operational`) | The operational metrics per day and month, from the reports of both sides |
+| Benchmark job | PySpark 3.5.9 (`jobs/benchmark`) | Time, memory and storage per volume, from the Spark event logs and the object store |
 | Apache Airflow | 3.4.0, chart 1.22.0 (`orchestration`, uv.lock) | The pipeline and the campaigns as DAGs (LocalExecutor) |
 
 ## Quickstart
@@ -276,7 +277,10 @@ make airflow-ui       # the UI at http://localhost:8081
 See [docs/orchestration.md](docs/orchestration.md).
 
 A `benchmark` DAG measures time, memory and storage per volume, from the Spark jobs' event logs
-(backlog item 24, `make benchmark`, not in CI). See [docs/benchmark.md](docs/benchmark.md).
+(backlog item 24, v4.2.0, `make benchmark`, not in CI). On kind on a laptop, a full day of PCM
+reports (57 million) goes through the operational job in 55 minutes, and a walk of 1,000
+customers (92,092 exchanges) takes about 2 hours, its business rules 112 s. What stops kind is
+the walk's duration and Keycloak's memory, not Spark. See [docs/benchmark.md](docs/benchmark.md).
 
 ## Security (FAPI-BR)
 
