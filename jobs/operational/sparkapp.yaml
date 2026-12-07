@@ -23,11 +23,8 @@ spec:
       - local:///opt/jobs/operational/pcm_metrics.py
       - local:///opt/jobs/operational/detection.py
   sparkConf:
-    # 64, not the other jobs' 4: at a full day of reports (1440x20, 57 million) the pairing join
-    # and the daily windows put several GB in each of 4 partitions and the executor was killed
-    # for its memory (decision 72). Adaptive execution merges the small ones back at CI's volume.
-    spark.sql.shuffle.partitions: "64"
-    spark.sql.adaptive.coalescePartitions.enabled: "true"
+    # 4 as the other jobs; the job raises it to 64 past 4 GiB of reports (job.py, decision 72).
+    spark.sql.shuffle.partitions: "4"
     spark.sql.session.timeZone: UTC
   restartPolicy:
     type: Never

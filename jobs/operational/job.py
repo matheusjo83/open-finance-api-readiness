@@ -39,6 +39,29 @@ COMPARED = [
 ]
 
 
+# Shuffle partitions by the run's volume (decision 72). At a full day of reports (1440x20, 28 GB)
+# 4 partitions put several GB each in the pairing join and the daily windows, and the executor was
+# killed for its memory; 64 fixed it. At CI's volume (90 MB) 64 cost 100 seconds of small tasks:
+# the pairs are cached, and adaptive execution does not coalesce them. At 480x6 (2.8 GB) 64 were
+# slower than 4 (405 s against 348); at 900x10 (8.9 GB) faster (1,042 against 1,387).
+SMALL_PARTITIONS, LARGE_PARTITIONS, LARGE_BYTES = 4, 64, 4 << 30
+
+
+def shuffle_partitions(input_bytes: int) -> int:
+    return LARGE_PARTITIONS if input_bytes > LARGE_BYTES else SMALL_PARTITIONS
+
+
+def run_bytes(spark: SparkSession, source: str, run_id: str) -> int:
+    """The size of the run's PCM reports, both sides, from the file system's listing."""
+    jvm, total = spark._jvm, 0
+    for side in ("client", "server"):
+        path = jvm.org.apache.hadoop.fs.Path(f"{source}/pcm/{side}/run={run_id}/")
+        fs = path.getFileSystem(spark._jsc.hadoopConfiguration())
+        if fs.exists(path):
+            total += fs.getContentSummary(path).getLength()
+    return total
+
+
 def read_run(spark: SparkSession, source: str, run_id: str) -> tuple[DataFrame, DataFrame]:
     return tuple(spark.read.schema(LINE).json(f"{source}/pcm/{side}/run={run_id}/") for side in ("client", "server"))
 
@@ -90,6 +113,9 @@ def main(argv: list[str] | None = None, spark: SparkSession | None = None) -> in
         from lakehouse import session
         spark = session("operational")
         spark.sparkContext.setLogLevel("WARN")
+    size = run_bytes(spark, args.source, args.run_id)
+    spark.conf.set("spark.sql.shuffle.partitions", str(shuffle_partitions(size)))
+    print(f"Operational job: {size} bytes of reports, {spark.conf.get('spark.sql.shuffle.partitions')} shuffle partitions")
     client, server = read_run(spark, args.source, args.run_id)
     tables = build(spark, client, server, req)
 

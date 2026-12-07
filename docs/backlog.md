@@ -189,7 +189,7 @@ each depends on and the questions its design must answer. Suggested order: 22 to
   30x3 to 1440x20, walk points 5 to 1,000 customers; one tuning round; two PRs. PR 1 (decision 71):
   the instrumentation, the `benchmark` DAG and job. PR 2 (72): the reference round. The
   operational job broke at a full day of reports (its executor OOMKilled off the heap) and was
-  tuned with 64 partitions and a 1536m overhead (3,310 s, no executor lost). The walk of 1,000
+  tuned with 64 partitions past 4 GiB of reports and a 1536m overhead (3,310 s, no executor lost). The walk of 1,000
   customers met four limits outside Spark, among them Keycloak ending refresh tokens with
   30-minute sessions, against FAPI-BR 8.1 item 11. It also found a transmitter defect no smaller
   walk had shown. 3,000 customers and a real cluster are extrapolated, not run.

@@ -160,8 +160,8 @@ def test_spark_jobs_instrumented_only_when_asked(bag):
             on = rendered({"event_log": True, "benchmark": "b", "point": "walk-50"})
             assert on["spark.eventLog.enabled"] == "true" and on["spark.ofar.point"] == "walk-50"
             assert on["spark.ofar.benchmark"] == "b" and on["spark.executor.metrics.pollingInterval"] == "1s"
-            # The job's own settings are kept (the operational job's 64, decision 72).
-            assert conf["spark.sql.shuffle.partitions"] == ("64" if t.task_id.endswith("operational") else "4")
+            # The job's own settings are kept.
+            assert conf["spark.sql.shuffle.partitions"] == "4"
 
 
 def test_benchmark_points():

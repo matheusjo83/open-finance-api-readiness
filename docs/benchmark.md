@@ -130,8 +130,12 @@ them Spark's. The logs are kept outside the repository, as the campaigns' are.
   never passed 1 GB: the JVM's resident memory reached 1,756 MiB against a limit of 1,792. What
   grew is off the heap: the shuffle's buffers and the Parquet and S3 reads.
 - **The tuning, one round inside the node.**
-  - 64 shuffle partitions instead of 4, with adaptive execution merging the small ones back at
-    CI's volume. That is enough at 900x10 (a third faster, no executor lost), not at 1440x20.
+  - 64 shuffle partitions instead of 4. That is enough at 900x10 (a third faster, no executor
+    lost), not at 1440x20. At CI's volume 64 cost 100 seconds of small tasks (118 → 220 s on CI's
+    runner): the job caches its pairs, and Spark 3.5's adaptive execution does not merge a cached
+    plan's partitions; at 480x6 too, 64 were slower than 4 (405 s against 348). So the job counts
+    its input first and takes 64 only past 4 GiB of reports (900x10 and up), 4 below
+    (`partitions-20261207`: 30x3 in 53 s with 4).
   - An overhead of 1536m instead of 768m on the operational job's executor (a pod of 2.5 GiB).
     At 1440x20 its JVM then peaks at 1,970 MiB, and the job ends in 3,310 seconds with no
     executor lost.
